@@ -1,6 +1,50 @@
 # RaahiGeo — Status Summary
 
-## Latest work — 22 Aug 2026: Making data persistent (survive restart/redeploy)
+## Step 3 — 22 Aug 2026: Production configuration finalized (raahigeo.in)
+
+**What was checked:** `frontend/src/api/client.ts`, `frontend/src/pages/Reports.tsx`,
+`frontend/index.html`, `frontend/public/manifest.json`, `render.yaml`, and
+`backend/main.py`'s CORS/auth middleware. **No further code changes were needed** — the
+CORS fix (21 Aug) and persistence fix (22 Aug, above) already left the production setup
+correct.
+
+**Resolved: does raahigeo.in need to point at both frontend and backend?** No. It only
+needs to be a custom domain on the **frontend** Render Static Site. The backend keeps its
+own `geomind-ai.onrender.com` URL and is called cross-origin from the frontend — this
+works cleanly because:
+- Login uses a Bearer token stored in `localStorage`, not cookies — so there's no
+  same-origin/SameSite cookie restriction to work around.
+- `CORS_ORIGINS` on the backend already allows `https://raahigeo.in` and
+  `https://www.raahigeo.in` (from the 21 Aug fix).
+
+No `api.raahigeo.in` subdomain or any other backend-side domain change is needed.
+
+**Hardcoded-URL check (for anything that could break under a custom domain):** only 2
+found, both already safe — `frontend/src/api/client.ts` and `Reports.tsx` use
+`VITE_API_URL` first, falling back to `http://localhost:8000` only when that env var is
+unset (local dev only; production always has it set at build time). `index.html` and
+`manifest.json` use only relative paths, so they work under any domain.
+
+**Live-verified:** fetched `https://raahigeo.in` directly — resolves over HTTPS and serves
+the correct app shell, confirming the custom domain + SSL are correctly provisioned.
+
+**Could not do from this sandbox (needs Raahi — requires login credentials):** the full
+authenticated walkthrough below. Please run through it from `https://raahigeo.in` itself
+and let me know if anything fails:
+1. Open `https://raahigeo.in` and log in
+2. Open Lab Data / Borehole list, confirm it loads
+3. Run any one calculator (e.g. Bearing Capacity) and confirm it returns a result
+4. If any documents are indexed, try a chat/search query against them
+
+**Remaining manual check (Render dashboard, not code):** under `raahigeo-frontend` →
+Settings → Custom Domains, confirm BOTH `raahigeo.in` and `www.raahigeo.in` show a
+verified/active SSL status. `CORS_ORIGINS` already allows both, but if only one is
+actually registered as a custom domain in Render, visitors on the other will hit a
+DNS/certificate error before the request ever reaches CORS.
+
+---
+
+## Step 2 — 22 Aug 2026: Making data persistent (survive restart/redeploy)
 
 **The situation found on inspection:** the persistence architecture was
 *already fully built* in the code, in three independent, auto-switching
@@ -12,91 +56,59 @@ pieces — it just wasn't turned on yet:
 | RAG search index (embedded chunks) | Local disk ChromaDB (`backend/data/chroma/`) | **pgvector, inside the same Postgres database** — no separate service | Automatically, the moment `DATABASE_URL` is Postgres (see `app/rag/vectorstore.py`) |
 | Uploaded PDF files themselves | Local disk (`backend/data/uploads/`) | Supabase Storage (bucket `documents`) | `SUPABASE_URL` + `SUPABASE_SERVICE_KEY` env vars |
 
-All three are wiped by Render's free tier on every restart/redeploy/15-min-idle
-spin-down today, because none of those three env vars are currently set.
-`app/database.py`, `app/models.py`, `app/rag/pgvector_store.py`,
-`app/services/file_storage.py` needed **zero code changes** — they were
-written from the start to switch backends automatically based on which env
-vars are present.
-
-**Update from Raahi (22 Aug 2026):** Render's `raahigeo-backend` service
-already has `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_SERVICE_KEY` set —
-this was done before this fix was written. `GET /api/health` on the live
-deploy confirmed `"database":"external (persistent, check your DATABASE_URL)"`,
-meaning borehole/lab data, documents metadata, chat history, and login are
-already landing in Postgres. The `vector_store`/`file_storage` fields on that
-same live check still showed the OLD, buggy "local disk (WIPED...)" message
-purely because this code fix (below) hadn't been deployed yet — not because
-pgvector/Supabase Storage weren't actually active.
+**Update from Raahi:** Render's `raahigeo-backend` service already had `DATABASE_URL`,
+`SUPABASE_URL`, and `SUPABASE_SERVICE_KEY` set before this was looked into — so borehole/
+lab data was already landing in Postgres.
 
 **What was actually changed (small, code-review-only fix):**
 - `backend/main.py`'s `/api/health` endpoint had a small bug: it only checked
-  `CHROMA_API_KEY` to decide the `vector_store` status, so it would have kept
-  reporting "local disk (WIPED...)" even *after* Postgres/pgvector was
-  correctly active — misleading for exactly the kind of check needed here.
-  Fixed to check Postgres first, and added a `file_storage` field (wasn't
-  reported at all before) so `/api/health` now honestly shows the persistence
-  status of all three pieces above, independently.
+  `CHROMA_API_KEY` to decide the `vector_store` status, so it kept reporting "local disk
+  (WIPED...)" even after Postgres/pgvector was correctly active. Fixed to check Postgres
+  first, and added a `file_storage` field (wasn't reported at all before).
 
-**Verification done in this sandbox (no live network/Postgres available here):**
-- `python3 -m py_compile` clean across the whole backend tree.
-- Simulated the new `/api/health` logic across all 4 realistic config
-  combinations (nothing set / Postgres only / Postgres+Storage / SQLite+Chroma
-  Cloud) — each reports correctly, and the "nothing set" case is byte-for-byte
-  unchanged from before, so no regression.
-- Reviewed `app/models.py`: every column uses plain SQLAlchemy types
-  (String/Integer/Float/DateTime/Text/Boolean) with no SQLite-specific
-  behavior — safe on Postgres as-is.
-- Reviewed `main.py`'s startup column-migration block (adds
-  `soil_layers.fines_content_pct` etc. to older DBs): already
-  Postgres-compatible — it already does per-statement try/`rollback()`
-  around each `ALTER TABLE`, which is exactly what Postgres needs since one
-  failed statement aborts the rest of that transaction otherwise.
-  `requirements.txt` already has `psycopg2-binary` for the Postgres driver.
-- Live confirmation after this deploy: check `GET /api/health` again --
-  `database`, `vector_store`, and `file_storage` should all read
-  "persistent" once this code reaches Render.
+**Live-verified (commit `7c97fa7`):** `GET /api/health` now shows:
+```
+"database": "external Postgres (persistent)"
+"vector_store": "pgvector (persistent, same Postgres database)"
+"file_storage": "Supabase Storage (persistent)"
+```
+All three confirmed persistent on the actual live deploy.
 
-**Next step for Raahi:** upload a test borehole, then manually restart the
-`raahigeo-backend` service from the Render dashboard (Manual Deploy ->
-Restart), and confirm the borehole is still listed afterwards -- that is the
-real end-to-end persistence test.
+**Not done / still open:** the actual restart-survives-upload round-trip test (upload a
+borehole → manually restart `raahigeo-backend` on Render → confirm it's still listed
+afterwards) — recommended to Raahi as the final real-world confirmation.
 
 ---
 
-## Previous fix — 21 Aug 2026: "Network error" on deployed frontend (CORS)
+## Step 1 — 21 Aug 2026: "Network error" on deployed frontend (CORS)
 
 **Symptom:** Frontend deployed at the custom domain `raahigeo.in` showed
 "Network error — could not reach the server" on API calls (Lab Data upload,
 Borehole List, and potentially others), even though the backend itself was
 healthy and reachable directly.
 
-**What was checked:**
-| Area | Finding |
-|---|---|
-| `VITE_API_URL` | Correct — `render.yaml` sets it to `https://geomind-ai.onrender.com` for the frontend static site build. Not the cause. |
-| Frontend API config (`frontend/src/api/client.ts`) | Correct — all calls go to `${VITE_API_URL}/api/...`, including `listBoreholes()` (`/api/lab-data`) and `uploadLabData()` (`/api/lab-data/upload`). Not the cause. |
-| FastAPI backend URL | Correct — `https://geomind-ai.onrender.com`, matches what the frontend calls. Not the cause. |
-| **CORS configuration (`backend/app/config.py`)** | **ROOT CAUSE.** The default `CORS_ORIGINS` allowlist only included `https://geomind-ai-1.onrender.com` + localhost — it never included `https://raahigeo.in` / `https://www.raahigeo.in`. |
-| Lab Data upload API (`/api/lab-data/upload`) | Endpoint logic itself is fine. Was unreachable from `raahigeo.in` purely due to the CORS block above. |
-| Borehole List API (`/api/lab-data`) | Same — endpoint logic is fine, was equally blocked by the same CORS gap. |
+**Root cause:** the backend's default `CORS_ORIGINS` allowlist (`backend/app/config.py`)
+never included `https://raahigeo.in` / `https://www.raahigeo.in` — only
+`geomind-ai-1.onrender.com` + localhost. Browser blocked every cross-origin call before it
+reached the server, surfacing to JS as a plain "network error", not a CORS-specific one.
+`VITE_API_URL`, the frontend API client, the backend URL, and the Lab Data/Borehole List
+endpoint logic were all checked and were correct — not the cause.
 
-**Fix applied (backend only, 3 files, all just the CORS origin list):**
-- `backend/app/config.py` — default `CORS_ORIGINS` now includes `https://raahigeo.in` and `https://www.raahigeo.in`.
-- `backend/.env.example` — updated to match.
-- `render.yaml` — updated to match.
+**Fix:** added `https://raahigeo.in,https://www.raahigeo.in` to the default `CORS_ORIGINS`
+in `backend/app/config.py`, `backend/.env.example`, and `render.yaml`.
 
 ---
 
 ## Current overall status
 
-RaahiGeo AI is a RAG-based geotechnical engineering assistant (React + FastAPI
-+ Google Gemini), deployed on Render free tier, with a custom domain
-(`raahigeo.in`) in front of the frontend, and Postgres/Supabase already
-configured for persistence. The Batch Analysis milestone (lab data import →
-calculators → matrix engine → liquefaction/pile/lateral → report generation →
-pile groups → soil replacement → comparison → method selection → formula
-versioning → full traceability → performance hardening) is complete.
+RaahiGeo AI is a RAG-based geotechnical engineering assistant (React + FastAPI +
+Google Gemini) deployed on Render free tier, live at the custom domain
+`raahigeo.in` (frontend) with the backend on `geomind-ai.onrender.com`, and full
+persistence configured via Supabase (Postgres + pgvector + Storage). The Batch
+Analysis milestone (lab data import → calculators → matrix engine →
+liquefaction/pile/lateral → report generation → pile groups → soil replacement →
+comparison → method selection → formula versioning → full traceability →
+performance hardening) is complete.
 
 For full build history, architecture, known issues, and roadmap, see
 `PROJECT_STATUS.md` in the repo root — that remains the single source of

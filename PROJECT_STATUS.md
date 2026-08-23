@@ -34,18 +34,19 @@ Hindi/English mix (Hinglish) — Raahi is not fluent in technical English jargon
 ## Live deployment
 
 - **Frontend:** https://geomind-ai-1.onrender.com (Render Static Site, root dir `frontend`)
-- **Custom domain:** raahigeo.in is now live (added 2 Aug 2026, per Raahi). Raahi says it
-  points at **both frontend and backend** -- but one domain can't directly point at two
-  separate Render services without subdomains (e.g. `api.raahigeo.in` for the backend); this
-  hasn't been confirmed yet (asked Raahi for a screenshot of the Render custom-domain
-  settings, not yet received). **Partially resolved 21 Aug 2026 (changelog #103):** the
-  backend's default CORS allowlist was confirmed to be missing raahigeo.in/www.raahigeo.in
-  and has been fixed in code (`backend/app/config.py`, `.env.example`, `render.yaml`). Still
-  needs a manual check: if `CORS_ORIGINS` is set explicitly in Render's dashboard for
-  `raahigeo-backend` (overriding the code default), that env var must be updated by hand too
-  -- not yet confirmed either way. If login or any API call from raahigeo.in still fails
-  with a "Network error" after this deploy, check that env var first (see playbook #43 for a
-  similar past dead-end with cross-checking the wrong Render service URL).
+- **Custom domain:** raahigeo.in is live and **CONFIRMED, finalized 22 Aug 2026 (see
+  #105)**. Resolved the old ambiguity: raahigeo.in is a custom domain on the **frontend
+  Render Static Site ONLY** -- it does NOT and does not need to point at the backend too.
+  The backend keeps its own `geomind-ai.onrender.com` URL; the frontend (built with
+  `VITE_API_URL=https://geomind-ai.onrender.com`) calls it cross-origin, which works because
+  (a) auth uses a Bearer token in `localStorage`, not cookies, so there's no same-origin/
+  SameSite cookie constraint, and (b) `CORS_ORIGINS` on the backend already allows
+  `https://raahigeo.in` and `https://www.raahigeo.in` (changelog #103). No `api.raahigeo.in`
+  subdomain is needed. Verified live: fetching `https://raahigeo.in` returns the app shell
+  correctly over HTTPS. One remaining manual check: confirm in Render's dashboard
+  (`raahigeo-frontend` -> Settings -> Custom Domains) that BOTH `raahigeo.in` and
+  `www.raahigeo.in` show a verified, green/active SSL status -- if only one is actually
+  added there, visitors on the other one get a DNS/certificate error unrelated to CORS.
 - **Backend:** https://geomind-ai.onrender.com (Render Web Service, root dir `backend`)
 - **Backend health check:** `/api/health` — reports Gemini key status, DB type, vector store type
 - **Swagger/API docs:** https://geomind-ai.onrender.com/docs
@@ -5091,6 +5092,38 @@ scoped).
        still listed afterwards) was recommended to Raahi as the final real-world
        confirmation, but not yet independently confirmed back. See
        `RaahiGeo-Status-Summary.md` for the full writeup.
+
+105. **Production configuration finalized for raahigeo.in -- 22 Aug 2026.** Raahi asked to
+     finalize the custom-domain production setup (frontend<->backend connection, CORS, env
+     vars, HTTP/HTTPS). Inspected `frontend/src/api/client.ts`, `frontend/src/pages/
+     Reports.tsx`, `frontend/index.html`, `frontend/public/manifest.json`, `render.yaml`,
+     and `backend/main.py`'s CORS/auth middleware -- no further code changes were needed;
+     the CORS fix (#103) and persistence fix (#104) already left this in a correct state.
+     - **Resolved the old "does raahigeo.in point at both frontend and backend"
+       ambiguity** (see updated "Live deployment" section above): it only needs to point at
+       the frontend. Backend stays on its own `geomind-ai.onrender.com` URL, reached
+       cross-origin -- this works cleanly because auth is a Bearer token in `localStorage`
+       (no cookies, so no same-origin/SameSite constraint) and `CORS_ORIGINS` already
+       allowlists `raahigeo.in`/`www.raahigeo.in`.
+     - **Checked for hardcoded URLs that could break under a custom domain:** only 2 found,
+       both in `frontend/src/api/client.ts` and `Reports.tsx`, and both are
+       `VITE_API_URL`-first with an `http://localhost:8000` fallback used only when that
+       env var is unset (i.e. local dev) -- safe in production since Render's build bakes
+       in the real `VITE_API_URL`. `index.html` and `manifest.json` use only relative paths
+       (no hardcoded domain) -- safe under any domain, including raahigeo.in.
+     - **Live-verified:** fetched `https://raahigeo.in` directly -- resolves over HTTPS,
+       serves the correct app shell (confirms custom domain + SSL are correctly
+       provisioned on Render's side).
+     - **Could not do (needs Raahi, since these require login credentials this sandbox
+       doesn't have):** the actual authenticated walkthrough -- login, Borehole/Lab Data
+       API, an existing calculator, and the RAG/document search -- all from
+       `https://raahigeo.in` itself. Asked Raahi to run through this checklist directly and
+       report back; results will be folded into this entry once received.
+     - **Remaining manual check (Render dashboard, not code):** confirm under
+       `raahigeo-frontend` -> Settings -> Custom Domains that BOTH `raahigeo.in` and
+       `www.raahigeo.in` show verified/active SSL -- `CORS_ORIGINS` already allows both, but
+       if only one is actually registered as a custom domain in Render, the other will fail
+       at the DNS/certificate level before it even reaches CORS.
 
 ---
 
