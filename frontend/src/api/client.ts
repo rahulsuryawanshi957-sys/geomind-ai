@@ -85,11 +85,21 @@ export const api = {
 
   categories: () => request<string[]>('/api/documents/categories'),
 
-  uploadDocument: async (file: File, category: string) => {
+  uploadDocument: async (file: File, category: string, codeDesignation?: string) => {
     const form = new FormData()
     form.append('file', file)
     form.append('category', category)
+    if (codeDesignation) form.append('code_designation', codeDesignation)
     const res = await fetch(`${BASE_URL}/api/documents/upload`, { method: 'POST', body: form, headers: authHeaders() })
+    if (res.status === 401) { handleUnauthorized(); throw new Error('Not authenticated.') }
+    if (!res.ok) throw new Error(await res.text())
+    return res.json()
+  },
+
+  updateDocument: async (id: string, codeDesignation: string) => {
+    const form = new FormData()
+    form.append('code_designation', codeDesignation)
+    const res = await fetch(`${BASE_URL}/api/documents/${id}`, { method: 'PATCH', body: form, headers: authHeaders() })
     if (res.status === 401) { handleUnauthorized(); throw new Error('Not authenticated.') }
     if (!res.ok) throw new Error(await res.text())
     return res.json()
@@ -102,8 +112,8 @@ export const api = {
   search: (query: string, category_filter?: string) =>
     request<any>('/api/search', { method: 'POST', body: JSON.stringify({ query, category_filter }) }),
 
-  findClause: (code_name: string, topic: string) =>
-    request<any>('/api/clause-finder', { method: 'POST', body: JSON.stringify({ code_name, topic }) }),
+  findClause: (code_name: string, topic: string, document_id?: string) =>
+    request<any>('/api/clause-finder', { method: 'POST', body: JSON.stringify({ code_name, topic, document_id }) }),
 
   availableCalculators: () => request<any>('/api/calculators/available'),
 

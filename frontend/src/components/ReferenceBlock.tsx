@@ -2,6 +2,7 @@ import { BookMarked } from 'lucide-react'
 
 export interface Citation {
   filename: string
+  code_designation?: string | null
   page_number?: number | null
   clause_number?: string | null
   category?: string | null
@@ -28,7 +29,7 @@ export default function ReferenceBlock({ citations }: { citations: Citation[] })
         const conf = confidenceLabel(c.score)
         return (
           <div key={i} className="text-xs text-slate-400 flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="text-slate-300 font-medium">{c.filename}</span>
+            <span className="text-slate-300 font-medium">{c.code_designation || c.filename}</span>
             {c.page_number != null && <span>Page {c.page_number}</span>}
             {c.clause_number && <span>Clause {c.clause_number}</span>}
             <span className={conf.color}>Confidence: {conf.label}</span>

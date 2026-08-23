@@ -74,6 +74,7 @@ def retrieve(question: str, top_k: int | None = None, category: str | None = Non
         results.append({
             "text": raw["documents"][0][i],
             "filename": meta.get("filename"),
+            "code_designation": meta.get("code_designation") or None,
             "page_number": meta.get("page_number"),
             "clause_number": meta.get("clause_number") or None,
             "category": meta.get("category"),

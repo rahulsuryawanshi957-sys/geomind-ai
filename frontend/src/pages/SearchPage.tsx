@@ -30,7 +30,7 @@ export default function SearchPage() {
         {results.map((r, i) => (
           <motion.div key={i} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }} className="glass px-4 py-3">
             <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">
-              <span className="text-violet-300 font-medium">{r.filename}</span>
+              <span className="text-violet-300 font-medium">{r.code_designation || r.filename}</span>
               <span>{r.page_number ? `Page ${r.page_number}` : ''} {r.clause_number ? `· Clause ${r.clause_number}` : ''} · match {(r.score * 100).toFixed(0)}%</span>
             </div>
             <p className="text-sm text-slate-300 leading-relaxed line-clamp-4">{r.text}</p>

@@ -22,6 +22,7 @@ try:
         ("soil_layers", "fines_content_pct", "FLOAT"),
         ("borehole_profiles", "source_file_hash", "VARCHAR"),
         ("borehole_profiles", "project_id", "VARCHAR"),  # Step 4 (22 Aug 2026) -- Projects module link
+        ("documents", "code_designation", "VARCHAR"),  # Step 8 (23 Aug 2026) -- IS/IRC Code Knowledge Base
     ]
     with engine.connect() as conn:
         for table, column, coltype in NEW_COLUMNS:

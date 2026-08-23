@@ -17,7 +17,7 @@ export default function SourcesPanel({ citations }: { citations: Citation[] }) {
         )}
         {citations.map((c, i) => (
           <div key={i} className="glass p-3">
-            <div className="text-xs font-medium text-slate-200 truncate mb-1">{c.filename}</div>
+            <div className="text-xs font-medium text-slate-200 truncate mb-1">{c.code_designation || c.filename}</div>
             <div className="flex flex-wrap gap-1.5 text-[10px] text-slate-400">
               {c.page_number != null && <span className="px-1.5 py-0.5 rounded bg-white/[0.05]">Page {c.page_number}</span>}
               {c.clause_number && <span className="px-1.5 py-0.5 rounded bg-white/[0.05]">Clause {c.clause_number}</span>}

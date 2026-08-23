@@ -120,10 +120,17 @@ def ingest_pdf(
     category: str,
     chunk_size: int,
     overlap: int,
+    code_designation: str | None = None,
 ) -> dict:
     """
     Runs the full ingestion pipeline for one PDF.
     Returns summary stats: {total_pages, indexed_chunks}.
+
+    code_designation (Step 8, 23 Aug 2026): the official code number/title
+    (e.g. "IS 6403:1981") for IS/IRC references, stored on Document -- passed
+    through here so it lands in each chunk's metadata too, letting citations
+    show the real code designation instead of a raw scanned filename like
+    "is6403_1981_scan.pdf". Optional and harmless for non-code categories.
     """
     pages = extract_pages(file_path)
 
@@ -146,6 +153,7 @@ def ingest_pdf(
                 "category": category,
                 "page_number": page["page_number"],
                 "clause_number": clause or "",
+                "code_designation": code_designation or "",
             })
 
     if not all_chunk_texts:

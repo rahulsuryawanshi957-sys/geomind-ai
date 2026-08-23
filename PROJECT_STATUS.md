@@ -5370,6 +5370,69 @@ scoped).
        gaps are genuine unsampled intervals vs. a transcription issue, this dashboard only
        surfaces them, it doesn't judge them.
 
+110. **IS/IRC Code Knowledge Base -- 23 Aug 2026.** Inspected the existing RAG /
+     Document Library / Search / Clause Finder implementation before building anything.
+     Finding: nearly everything asked for already existed -- Document Library already has
+     dedicated "IS Codes"/"IRC Codes" categories with their own sidebar nav items and routes
+     (`/is-codes`, `/irc-codes`, both `Books` with a `fixedCategory` prop) separate from the
+     generic Document Library and other categories; `app/rag/retrieval.py` already returns
+     filename/page/clause/category with every result; `app/services/llm.py`'s system prompt
+     already has an explicit hard rule to NEVER invent a clause/page/equation and to say so
+     plainly when the retrieved context doesn't cover it; Clause Finder already returns
+     `"found": false` with a message instead of guessing. Reused all of this rather than
+     building anything parallel -- IS/IRC references live in the exact same
+     documents/chunks tables and ChromaDB collection as every other document category.
+     - **What was actually missing and got built:** (1) no structured way to record a code's
+       official designation (e.g. "IS 6403:1981") separate from its often-messy scanned
+       filename; (2) Clause Finder could only search by category (all IS Codes, or all IRC
+       Codes) even though `retrieve()` already supported a `document_id` filter -- it was
+       simply never wired up; (3) the "not found" message didn't distinguish "no IS/IRC
+       codes uploaded at all" from "codes exist but this topic wasn't in them".
+     - **Backend:** `app/models.py` -- new nullable `Document.code_designation` column
+       (migration added to `main.py`'s `NEW_COLUMNS`, same pattern as every prior step's DB
+       change). `app/schemas.py` -- `DocumentOut`/`Citation` gain `code_designation`;
+       `ClauseFinderRequest` gains an optional `document_id`. `app/routers/documents.py` --
+       upload/reindex/a new `PATCH /api/documents/{id}` all read/write
+       `code_designation`. `app/rag/ingest.py` -- passes `code_designation` through into
+       each chunk's metadata. `app/rag/retrieval.py` -- returns it in every result.
+       `app/services/llm.py`'s `build_context_block` -- cites the code designation instead
+       of the raw filename when one is set. `app/routers/chat.py` -- both `Citation(...)`
+       constructions pass it through. `app/routers/clause_finder.py` -- rewritten: if
+       `document_id` is supplied, search is scoped to that ONE code document; otherwise
+       falls back to the original IS Codes -> IRC Codes -> everything chain, unchanged. The
+       "not found" message now checks whether ANY indexed IS/IRC document exists at all
+       (`_any_code_reference_indexed()`) and gives a different, clearer message for "upload
+       a code first" vs "try a different phrasing" vs "not in this specific document".
+     - **Frontend:** `pages/ClauseFinder.tsx` -- new "Search within" dropdown listing every
+       indexed IS/IRC document (via the existing `listDocuments()` call, no new endpoint),
+       defaulting to "All IS/IRC codes" (= old behavior unchanged). `pages/Books.tsx` -- an
+       optional "Code designation" field shown only when uploading into IS Codes/IRC Codes;
+       existing code documents show their designation (falling back to filename) with an
+       edit (pencil) button using the new PATCH endpoint. `pages/SearchPage.tsx`,
+       `components/ReferenceBlock.tsx`, `components/SourcesPanel.tsx` -- show
+       `code_designation` instead of the raw filename wherever a citation/result is
+       rendered, if one is set. `api/client.ts` -- `uploadDocument`/`findClause` accept the
+       new optional params; new `updateDocument`.
+     - **Verification:** `python3 -m py_compile` clean across the whole backend tree. The
+       new not-found-message branching (`_any_code_reference_indexed()` plus the
+       document_id/category/nothing-uploaded cases) was simulated standalone with `sqlite3`
+       across 5 cases -- nothing uploaded, an indexed IS Code exists but the topic isn't in
+       it, a document-scoped search that finds nothing, a "pending" (not yet indexed)
+       upload correctly NOT counting as available, and chunks-found always returning
+       "found" regardless of scope -- all 5 passed. `tsc --ignoreConfig --noResolve` on
+       every changed frontend file showed no unexpected error codes (confirmed against an
+       untouched existing file using the same `React.FormEvent` pattern, to rule out a
+       new-vs-baseline noise difference).
+     - **Not done / still open:** no live test against a real indexed IS/IRC PDF was
+       possible from this sandbox (no network, no GEMINI_API_KEY here) -- needs Raahi to
+       upload/confirm an IS/IRC code is indexed, then run a Clause Finder search scoped to
+       it and confirm the returned source/page/clause is correct. No bulk-editing of
+       `code_designation` across many documents at once (one at a time via the pencil
+       icon). The clause-number regex (`_guess_clause`, unchanged from before this step)
+       is still a best-effort heuristic, not a real document-structure parser -- it can
+       still miss or mis-grab a number in an unusually formatted code PDF; nothing new here
+       makes that better or worse.
+
 ---
 
 ## How to give Raahi an update (workflow reminder for whoever's helping)

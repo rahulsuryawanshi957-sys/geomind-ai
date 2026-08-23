@@ -66,7 +66,12 @@ def build_context_block(chunks: list[dict]) -> str:
         return "NO RELEVANT CONTEXT FOUND IN UPLOADED DOCUMENTS."
     parts = []
     for i, c in enumerate(chunks, 1):
-        loc = f"{c['filename']}"
+        # Step 8 (23 Aug 2026): prefer the official code designation (e.g.
+        # "IS 6403:1981") over the raw filename when one was set on the
+        # document -- citations should read like a real reference, not a
+        # scanned filename. Falls back to filename when not set (unchanged
+        # behavior for anything that isn't a code reference).
+        loc = c.get("code_designation") or c["filename"]
         if c.get("page_number"):
             loc += f", page {c['page_number']}"
         if c.get("clause_number"):

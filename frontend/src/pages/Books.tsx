@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Upload, Trash2, RefreshCw, FileText, Search as SearchIcon } from 'lucide-react'
+import { Upload, Trash2, RefreshCw, FileText, Search as SearchIcon, Pencil } from 'lucide-react'
 import { api } from '../api/client'
 
 interface Doc {
-  id: string; filename: string; category: string; upload_date: string
-  indexed_pages: number; total_pages: number; status: string
+  id: string; filename: string; category: string; code_designation?: string | null
+  upload_date: string; indexed_pages: number; total_pages: number; status: string
 }
 
 const STATUS_STYLE: Record<string, string> = {
@@ -15,12 +15,18 @@ const STATUS_STYLE: Record<string, string> = {
   indexing: 'bg-cyan-500/15 text-cyan-400',
 }
 
+// Step 8 (23 Aug 2026): categories where a structured code designation
+// (e.g. "IS 6403:1981") is meaningful -- shown as an extra upload field only
+// for these, since it's meaningless for a textbook or personal note.
+const CODE_CATEGORIES = ['IS Codes', 'IRC Codes']
+
 export default function Books({ fixedCategory }: { fixedCategory?: string }) {
   const [docs, setDocs] = useState<Doc[]>([])
   const [categories, setCategories] = useState<string[]>([])
   const [category, setCategory] = useState(fixedCategory || '')
   const [query, setQuery] = useState('')
   const [uploading, setUploading] = useState(false)
+  const [codeDesignation, setCodeDesignation] = useState('')
 
   async function load() {
     const [d, c] = await Promise.all([api.listDocuments(fixedCategory), api.categories()])
@@ -33,10 +39,25 @@ export default function Books({ fixedCategory }: { fixedCategory?: string }) {
     return () => clearInterval(interval)
   }, [fixedCategory])
 
+  const uploadCategory = fixedCategory || category || categories[0]
+  const isCodeCategory = CODE_CATEGORIES.includes(uploadCategory)
+
   async function handleUpload(file: File) {
-    const cat = fixedCategory || category || categories[0]
     setUploading(true)
-    try { await api.uploadDocument(file, cat); await load() } finally { setUploading(false) }
+    try {
+      await api.uploadDocument(file, uploadCategory, isCodeCategory ? codeDesignation.trim() || undefined : undefined)
+      setCodeDesignation('')
+      await load()
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  async function editCodeDesignation(d: Doc) {
+    const next = prompt('Code designation (e.g. "IS 6403:1981"):', d.code_designation || '')
+    if (next === null) return
+    await api.updateDocument(d.id, next.trim())
+    load()
   }
 
   const filtered = docs.filter((d) => (!category || d.category === category) && d.filename.toLowerCase().includes(query.toLowerCase()))
@@ -46,12 +67,26 @@ export default function Books({ fixedCategory }: { fixedCategory?: string }) {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="font-display text-xl font-semibold text-slate-50">{fixedCategory || 'Document Library'}</h1>
-          <p className="text-sm text-slate-400 mt-0.5">Upload PDFs to make them searchable, citable, and chat-ready.</p>
+          <p className="text-sm text-slate-400 mt-0.5">
+            {CODE_CATEGORIES.includes(fixedCategory || '')
+              ? 'Approved code references, kept separate from your other project documents — searchable via Clause Finder and the AI Assistant, always with a source + page/clause citation.'
+              : 'Upload PDFs to make them searchable, citable, and chat-ready.'}
+          </p>
         </div>
-        <label className="gm-btn-primary flex items-center gap-2 cursor-pointer w-fit">
-          <Upload size={15} /> {uploading ? 'Uploading...' : 'Upload PDF'}
-          <input type="file" accept="application/pdf" className="hidden" onChange={(e) => e.target.files && handleUpload(e.target.files[0])} />
-        </label>
+        <div className="flex flex-col items-end gap-2">
+          {isCodeCategory && (
+            <input
+              className="gm-input text-xs w-56"
+              placeholder='Code designation (e.g. "IS 6403:1981")'
+              value={codeDesignation}
+              onChange={(e) => setCodeDesignation(e.target.value)}
+            />
+          )}
+          <label className="gm-btn-primary flex items-center gap-2 cursor-pointer w-fit">
+            <Upload size={15} /> {uploading ? 'Uploading...' : 'Upload PDF'}
+            <input type="file" accept="application/pdf" className="hidden" onChange={(e) => e.target.files && handleUpload(e.target.files[0])} />
+          </label>
+        </div>
       </div>
 
       <div className="flex flex-col sm:flex-row gap-3 mb-5">
@@ -75,12 +110,16 @@ export default function Books({ fixedCategory }: { fixedCategory?: string }) {
             <div className="w-full aspect-[4/3] rounded-xl bg-gradient-to-br from-violet-500/15 to-cyan-500/10 flex items-center justify-center mb-3">
               <FileText size={28} className="text-violet-300" />
             </div>
-            <div className="text-sm text-slate-100 font-medium truncate" title={d.filename}>{d.filename}</div>
+            <div className="text-sm text-slate-100 font-medium truncate" title={d.filename}>{d.code_designation || d.filename}</div>
+            {d.code_designation && <div className="text-[11px] text-slate-500 truncate" title={d.filename}>{d.filename}</div>}
             <div className="text-[11px] text-slate-500 mt-1">{d.category}</div>
             <div className="text-[11px] text-slate-500">{new Date(d.upload_date).toLocaleDateString()} · {d.indexed_pages}/{d.total_pages || '?'} pages</div>
             <div className="flex items-center justify-between mt-3">
               <span className={`gm-badge ${STATUS_STYLE[d.status] || 'bg-white/10 text-slate-400'}`}>{d.status}</span>
               <div className="flex items-center gap-1">
+                {CODE_CATEGORIES.includes(d.category) && (
+                  <button onClick={() => editCodeDesignation(d)} className="gm-btn-icon" title="Edit code designation"><Pencil size={13} /></button>
+                )}
                 <button onClick={() => api.reindexDocument(d.id).then(load)} className="gm-btn-icon" title="Re-index"><RefreshCw size={14} /></button>
                 <button onClick={() => api.deleteDocument(d.id).then(load)} className="gm-btn-icon hover:!text-rose-400" title="Delete"><Trash2 size={14} /></button>
               </div>

@@ -6,6 +6,7 @@ class DocumentOut(BaseModel):
     id: str
     filename: str
     category: str
+    code_designation: str | None = None  # Step 8 (23 Aug 2026) -- e.g. "IS 6403:1981", only set for IS/IRC code references
     upload_date: datetime
     indexed_pages: int
     total_pages: int
@@ -24,6 +25,7 @@ class ChatRequest(BaseModel):
 
 class Citation(BaseModel):
     filename: str
+    code_designation: str | None = None  # Step 8 (23 Aug 2026) -- e.g. "IS 6403:1981", shown instead of the raw filename when set
     page_number: int | None = None
     clause_number: str | None = None
     category: str | None = None
@@ -44,8 +46,9 @@ class SearchRequest(BaseModel):
 
 
 class ClauseFinderRequest(BaseModel):
-    code_name: str  # e.g. "IS 2911"
+    code_name: str  # e.g. "IS 2911" -- used to phrase the question; not the search scope unless document_id is omitted
     topic: str      # e.g. "negative skin friction"
+    document_id: str | None = None  # Step 8 (23 Aug 2026) -- if set, search is scoped to this ONE indexed IS/IRC document instead of the whole "IS Codes"/"IRC Codes" category
 
 
 class CalculatorRequest(BaseModel):

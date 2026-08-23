@@ -17,7 +17,7 @@ CATEGORIES = [
 ]
 
 
-def _run_indexing(document_id: str, file_path: str, filename: str, category: str):
+def _run_indexing(document_id: str, file_path: str, filename: str, category: str, code_designation: str | None = None):
     """
     Runs in a FastAPI BackgroundTask -- i.e. *after* the HTTP response has
     already been sent. Exceptions here do NOT show up as an HTTP error to the
@@ -47,6 +47,7 @@ def _run_indexing(document_id: str, file_path: str, filename: str, category: str
             category=category,
             chunk_size=settings.chunk_size_tokens,
             overlap=settings.chunk_overlap_tokens,
+            code_designation=code_designation,
         )
 
         doc.total_pages = stats["total_pages"]
@@ -80,16 +81,23 @@ async def upload_document(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     category: str = Form(...),
+    code_designation: str | None = Form(None),
     db: Session = Depends(get_db),
 ):
-    logger.info(f"[upload] Received file={file.filename!r} category={category!r}")
+    logger.info(f"[upload] Received file={file.filename!r} category={category!r} code_designation={code_designation!r}")
 
     if category not in CATEGORIES:
         raise HTTPException(400, f"Invalid category. Must be one of {CATEGORIES}")
     if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(400, "Only PDF files are supported.")
 
-    doc = Document(filename=file.filename, category=category, file_path="", status="pending")
+    doc = Document(
+        filename=file.filename,
+        category=category,
+        code_designation=(code_designation or "").strip() or None,
+        file_path="",
+        status="pending",
+    )
     db.add(doc)
     db.commit()
     db.refresh(doc)
@@ -106,7 +114,7 @@ async def upload_document(
     db.commit()
     logger.info(f"[upload] Saved (ref={file_path_ref}), queuing background indexing (document_id={doc.id}).")
 
-    background_tasks.add_task(_run_indexing, doc.id, file_path_ref, file.filename, category)
+    background_tasks.add_task(_run_indexing, doc.id, file_path_ref, file.filename, category, doc.code_designation)
 
     return doc
 
@@ -117,6 +125,25 @@ def list_documents(category: str | None = None, db: Session = Depends(get_db)):
     if category:
         q = q.filter(Document.category == category)
     return q.order_by(Document.upload_date.desc()).all()
+
+
+@router.patch("/{document_id}", response_model=DocumentOut)
+def update_document(document_id: str, code_designation: str | None = Form(None), db: Session = Depends(get_db)):
+    """
+    Step 8 (23 Aug 2026) -- lets `code_designation` be set/corrected after
+    upload (e.g. filled in later, or a typo fixed) without needing to
+    re-upload/re-index the PDF. Deliberately narrow: this is the only field
+    editable here for now -- category/filename changes aren't needed by
+    anything asked for and would have follow-on effects (re-indexing,
+    file_storage path) not worth adding speculatively.
+    """
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    doc.code_designation = (code_designation or "").strip() or None
+    db.commit()
+    db.refresh(doc)
+    return doc
 
 
 @router.delete("/{document_id}")
@@ -156,5 +183,5 @@ def reindex_document(document_id: str, background_tasks: BackgroundTasks, db: Se
     doc.status = "pending"
     doc.indexed_pages = 0
     db.commit()
-    background_tasks.add_task(_run_indexing, doc.id, doc.file_path, doc.filename, doc.category)
+    background_tasks.add_task(_run_indexing, doc.id, doc.file_path, doc.filename, doc.category, doc.code_designation)
     return doc

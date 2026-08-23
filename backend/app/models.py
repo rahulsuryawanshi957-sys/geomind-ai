@@ -15,6 +15,7 @@ class Document(Base):
     id = Column(String, primary_key=True, default=gen_id)
     filename = Column(String, nullable=False)
     category = Column(String, nullable=False)  # Soil Mechanics, IS Codes, etc.
+    code_designation = Column(String, nullable=True)  # Step 8 (23 Aug 2026) -- official code number/title for IS/IRC references, e.g. "IS 6403:1981", "IRC:78-2014" -- optional, only meaningful when category is "IS Codes"/"IRC Codes"; distinct from `filename` (which is often a messy scan name like "is6403_1981.pdf") so citations/UI can show the real designation
     upload_date = Column(DateTime, default=datetime.datetime.utcnow)
     indexed_pages = Column(Integer, default=0)
     total_pages = Column(Integer, default=0)

@@ -39,7 +39,7 @@ def chat(req: ChatRequest, db: Session = Depends(get_db)):
     logger.info(f"[chat] Retrieved {len(chunks)} chunk(s).")
 
     citations = [
-        Citation(filename=c["filename"], page_number=c["page_number"],
+        Citation(filename=c["filename"], code_designation=c.get("code_designation"), page_number=c["page_number"],
                   clause_number=c["clause_number"], category=c["category"], score=c["score"])
         for c in chunks
     ]
@@ -103,7 +103,7 @@ def chat_sync(req: ChatRequest, db: Session = Depends(get_db)):
     answer = answer_question(req.question, chunks, engineering_mode=req.engineering_mode, history=history)
 
     citations = [
-        Citation(filename=c["filename"], page_number=c["page_number"],
+        Citation(filename=c["filename"], code_designation=c.get("code_designation"), page_number=c["page_number"],
                   clause_number=c["clause_number"], category=c["category"], score=c["score"])
         for c in chunks
     ]

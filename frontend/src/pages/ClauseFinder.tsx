@@ -1,7 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { FileSearch } from 'lucide-react'
 import { api } from '../api/client'
+
+interface CodeDoc {
+  id: string; filename: string; code_designation?: string | null; status: string
+}
 
 export default function ClauseFinder() {
   const [codeName, setCodeName] = useState('IS 2911')
@@ -9,12 +13,25 @@ export default function ClauseFinder() {
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<any>(null)
 
+  // Step 8 (23 Aug 2026): a picker over the actual indexed IS/IRC documents,
+  // so search can be scoped to ONE specific code instead of relying on
+  // free-text code_name + category-wide search. "All IS/IRC codes" (empty
+  // selection) keeps the original behavior.
+  const [codeDocs, setCodeDocs] = useState<CodeDoc[]>([])
+  const [documentId, setDocumentId] = useState('')
+
+  useEffect(() => {
+    Promise.all([api.listDocuments('IS Codes'), api.listDocuments('IRC Codes')])
+      .then(([is, irc]) => setCodeDocs([...is, ...irc].filter((d) => d.status === 'indexed')))
+      .catch(() => {})
+  }, [])
+
   async function find(e: React.FormEvent) {
     e.preventDefault()
     if (!topic.trim()) return
     setLoading(true)
     setResult(null)
-    try { setResult(await api.findClause(codeName, topic)) } finally { setLoading(false) }
+    try { setResult(await api.findClause(codeName, topic, documentId || undefined)) } finally { setLoading(false) }
   }
 
   return (
@@ -25,6 +42,18 @@ export default function ClauseFinder() {
       <p className="text-sm text-slate-400 mb-6">Never invents a clause number — only returns what's actually in your uploaded code.</p>
 
       <form onSubmit={find} className="glass p-5 space-y-3 mb-6">
+        <div>
+          <label className="text-xs text-slate-400 mb-1 block">Search within</label>
+          <select className="gm-input w-full" value={documentId} onChange={(e) => setDocumentId(e.target.value)}>
+            <option value="">All IS/IRC codes</option>
+            {codeDocs.map((d) => (
+              <option key={d.id} value={d.id}>{d.code_designation || d.filename}</option>
+            ))}
+          </select>
+          {codeDocs.length === 0 && (
+            <p className="text-[11px] text-slate-500 mt-1">No IS/IRC codes indexed yet — upload one under IS Codes or IRC Codes to enable this.</p>
+          )}
+        </div>
         <div>
           <label className="text-xs text-slate-400 mb-1 block">Code name</label>
           <input className="gm-input w-full" value={codeName} onChange={(e) => setCodeName(e.target.value)} placeholder="e.g. IS 2911" />
@@ -45,7 +74,7 @@ export default function ClauseFinder() {
               <div className="gm-prose whitespace-pre-wrap">{result.explanation}</div>
               <div className="mt-3 border-t border-white/[0.06] pt-3 space-y-1">
                 {result.sources.map((s: any, i: number) => (
-                  <div key={i} className="text-xs text-slate-500">{s.filename} {s.page_number ? `· page ${s.page_number}` : ''} {s.clause_number ? `· clause ${s.clause_number}` : ''}</div>
+                  <div key={i} className="text-xs text-slate-500">{s.code_designation || s.filename} {s.page_number ? `· page ${s.page_number}` : ''} {s.clause_number ? `· clause ${s.clause_number}` : ''}</div>
                 ))}
               </div>
             </>
