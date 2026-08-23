@@ -204,13 +204,48 @@ and `file_storage` all as persistent.
 
 ---
 
+## Step 6 — 23 Aug 2026: Soil & Rock Automatic Interpretation Engine
+
+**What was asked:** turn the raw lab/field data already stored per layer (Step 5's engine)
+into a structured engineering interpretation — USCS classification, consistency/density,
+rock weathering/RQD/UCS quality, and a layer-wise summary — without inventing missing data
+or touching existing formulas.
+
+**Built:** a new, read-only `app/services/soil_rock_interpretation.py` module plus one new
+endpoint (`GET /api/lab-data/{id}/interpretation`) and a new "Engineering Interpretation"
+section on the Borehole Detail page. Nothing existing was modified — no schema changes,
+no calculator changes, no changes to the existing borehole-detail endpoint's response shape.
+
+**Key limitation (data availability, not a bug):** the stored data has no Atterberg limits
+(LL/PL/PI) and no grain-size split — only `fines_content_pct`. A full USCS symbol can't be
+*derived* from scratch from what's stored; the engine explains a lab-assigned symbol when
+one exists, or gives a partial coarse/fine split otherwise, and clearly labels which case
+applies. Every result also shows exactly which raw fields it used ("basis") and what's
+missing ("insufficient data") — nothing is ever guessed.
+
+**Tested:** 6 synthetic cases (all combinations of soil/rock, complete/partial/missing
+data) plus both real uploaded project files end-to-end. `BH_Log_Converter_Master_fixed.xlsx`
+— 20 real layers, 13 fully interpreted (including real lab-assigned "CI" clay symbols with
+real SPT-N-derived consistency terms), 7 correctly flagged as insufficient data.
+`ASL-86-2026BH_1-4.xlsx` — 208 real layers, same logic confirmed. **No real rock data exists
+in either uploaded file yet** — the rock-quality logic was verified against a documented
+synthetic example instead (clearly labelled as such); the first real borehole with rock
+layers uploaded should be treated as the actual test of that path.
+
+**Not yet done:** no live browser/build test (no network in this sandbox to install
+frontend deps) — needs Raahi's live deploy to confirm the UI renders correctly.
+
+---
+
 ## Current overall status
 
 RaahiGeo AI is a RAG-based geotechnical engineering assistant (React + FastAPI +
 Google Gemini) deployed on Render free tier, live at the custom domain `raahigeo.in`
 (frontend) with the backend on `geomind-ai.onrender.com`, full persistence via Supabase
-(Postgres + pgvector + Storage), and a new Projects module linking existing Boreholes/
-Lab Data to project workspaces. The Batch Analysis milestone (lab data import →
+(Postgres + pgvector + Storage), a Projects module linking existing Boreholes/Lab Data to
+project workspaces, and a new Soil & Rock Automatic Interpretation Engine (USCS
+classification, consistency/density, rock quality) layered read-only on top of the
+existing Borehole/Lab Data Engine. The Batch Analysis milestone (lab data import →
 calculators → matrix engine → liquefaction/pile/lateral → report generation → pile
 groups → soil replacement → comparison → method selection → formula versioning → full
 traceability → performance hardening) is complete.

@@ -8,6 +8,7 @@ from app.database import get_db
 from app.models import BoreholeProfile, SoilLayer
 from app.schemas import BoreholeProfileOut, BoreholeProfileUpdate, SoilLayerUpdate, SoilLayerCreate
 from app.services.lab_data import build_template, parse_uploaded_workbook_auto, validate_layer_ranges, check_layer_continuity
+from app.services.soil_rock_interpretation import interpret_borehole
 from app.config import logger
 
 router = APIRouter(prefix="/api/lab-data", tags=["lab-data"])
@@ -217,6 +218,24 @@ def get_borehole(profile_id: str, db: Session = Depends(get_db)):
     if not profile:
         raise HTTPException(404, "Borehole profile not found")
     return profile
+
+
+# ---------------------------------------------------------------------------
+# Step 6 (23 Aug 2026) -- Soil & Rock Automatic Interpretation Engine.
+# Read-only: derives USCS classification / consistency-density / rock
+# quality from the SoilLayer rows already stored above. Deliberately a
+# SEPARATE endpoint from GET /{profile_id} (not merged into that response)
+# so nothing about the existing borehole-detail shape changes for any
+# existing frontend consumer -- purely additive. See
+# app/services/soil_rock_interpretation.py for the interpretation logic
+# itself and its documented data-availability limitations.
+# ---------------------------------------------------------------------------
+@router.get("/{profile_id}/interpretation")
+def get_borehole_interpretation(profile_id: str, db: Session = Depends(get_db)):
+    profile = db.query(BoreholeProfile).filter(BoreholeProfile.id == profile_id).first()
+    if not profile:
+        raise HTTPException(404, "Borehole profile not found")
+    return interpret_borehole(profile.layers)
 
 
 @router.delete("/{profile_id}")

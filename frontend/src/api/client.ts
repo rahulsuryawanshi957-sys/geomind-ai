@@ -316,6 +316,10 @@ export const api = {
   listBoreholes: (opts?: { unassigned?: boolean }) =>
     request<any[]>(`/api/lab-data${opts?.unassigned ? '?unassigned=true' : ''}`),
   getBorehole: (id: string) => request<any>(`/api/lab-data/${id}`),
+  // Step 6 (23 Aug 2026) -- read-only derived interpretation, separate
+  // endpoint from getBorehole above so the existing response shape there
+  // is completely untouched.
+  getBoreholeInterpretation: (id: string) => request<any>(`/api/lab-data/${id}/interpretation`),
   updateBorehole: (id: string, payload: Record<string, any>) =>
     request<any>(`/api/lab-data/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deleteBorehole: (id: string) => request(`/api/lab-data/${id}`, { method: 'DELETE' }),

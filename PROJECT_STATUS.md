@@ -5213,6 +5213,84 @@ scoped).
        install frontend deps) -- needs Raahi's live deploy. Existing calculators/Batch
        Analysis/Soil Profile Viewer/Borehole Log/reports were not touched at all.
 
+108. **Soil & Rock Automatic Interpretation Engine built -- 23 Aug 2026.** Inspected the
+     Step 5 Borehole/Lab Data Engine (`app/models.py`'s `SoilLayer` columns) before writing
+     anything -- reused it as-is, no schema changes, no changes to the upload/list/delete/
+     edit endpoints or any calculator formula.
+     - **New backend module:** `app/services/soil_rock_interpretation.py` (pure functions,
+       DB-free, no side effects) --
+       - `classify_soil()` -- USCS classification. Uses a lab-assigned `classification`
+         symbol if present (mapped to its plain-language meaning, ASTM D2487/IS:1498); else
+         falls back to a PARTIAL coarse-grained/fine-grained split from `fines_content_pct`
+         alone (IS:1498's 50% threshold); else reports insufficient data. **Never derives a
+         full USCS symbol from scratch** -- see the important limitation below.
+       - `soil_consistency_or_density()` -- SPT-N based consistency (cohesive soils) or
+         relative density (cohesionless soils), Terzaghi & Peck correlation tables. Only
+         applied once cohesive-vs-cohesionless behaviour is known (from the classification
+         symbol's first letter, or the fines-content split above) -- if that can't be
+         determined, explicitly reports "no term assigned" rather than guessing which table
+         to use.
+       - `rock_quality()` -- weathering grade (standardized against the 6-grade scale where
+         the stored string matches a recognized label, else passed through as recorded),
+         RQD-based quality (Deere 1964), UCS-based strength class (ISRM 1978, after kg/cm2
+         -> MPa conversion). Core recovery is reported as raw supporting data, not separately
+         classified (no single standard band table for it the way RQD has).
+       - `interpret_layer()` / `interpret_borehole()` -- combine the above into a one-line
+         plain-English summary per layer plus the full structured breakdown, and a
+         borehole-level rollup (`total_layers` / `layers_with_insufficient_data`).
+       - Every result carries `basis` (exactly which stored fields were used, and which
+         published correlation/standard) and `insufficient_data` (what's missing, in plain
+         language) -- nothing is ever silently defaulted or guessed.
+     - **New endpoint:** `GET /api/lab-data/{profile_id}/interpretation` in
+       `app/routers/lab_data.py` -- deliberately separate from the existing
+       `GET /api/lab-data/{profile_id}`, so that endpoint's response shape is completely
+       unchanged for any existing consumer. Read-only -- never writes to the DB, never
+       mutates a layer.
+     - **Frontend:** `pages/ProjectBoreholeDetail.tsx` -- new "Engineering Interpretation"
+       section below the existing layers table. Shows each layer's one-line summary with an
+       amber warning icon on any layer that has an insufficient-data flag, and an expandable
+       row showing the full basis + insufficient-data detail. Re-fetches the interpretation
+       (a separate call, `api.getBoreholeInterpretation()` in `api/client.ts`) after every
+       layer add/edit/delete, since those can change the interpretation. The existing layer
+       table itself (raw data, inline edit) was NOT changed.
+     - **IMPORTANT LIMITATION (data availability, not a bug):** `SoilLayer` has no Atterberg
+       limits (LL/PL/PI) and no grain-size-distribution columns (gravel%/sand%/fines% split)
+       -- only `fines_content_pct` (% passing 75-micron). A full USCS group symbol genuinely
+       cannot be *derived* from what's stored today; this engine only (a) explains a symbol
+       the lab report already assigned, or (b) gives a partial coarse/fine split. Both real
+       project files tested below already have lab-assigned `classification` symbols on most
+       layers, so this mostly doesn't bite in practice -- but it's the reason a real "derive
+       USCS from scratch" case couldn't be demonstrated. If finer classification is wanted
+       later, that needs new SoilLayer columns (LL, PL, gravel_pct, sand_pct) and upload-
+       template/parser changes -- a real follow-up, not attempted here (would touch the
+       Step 5 upload path, out of scope for "no unrelated changes").
+     - **Verification:** 6 synthetic unit cases run standalone (soil with full lab symbol +
+       N; soil with only fines_content_pct; soil with nothing; sand with N but no symbol;
+       rock with full data; rock with only rock_type known) -- all produced the expected
+       classification/consistency/rock-quality/insufficient-data output. Then tested against
+       BOTH real uploaded project files end-to-end (parse -> interpret, exactly as the new
+       endpoint does): `BH_Log_Converter_Master_fixed.xlsx` (20 real layers, 13 fully
+       interpreted incl. real "CI -- Clay of intermediate plasticity" lab symbols with real
+       SPT-N consistency terms like "Stiff", 7 correctly flagged insufficient e.g. rows with
+       only a description and no N/classification) and `ASL-86-2026BH_1-4.xlsx` (208 real
+       layers across 4 boreholes). **Real rock case: searched every layer in both real
+       project files -- neither contains any rock data (no `rock_type`/`weathering_grade`/
+       `rqd_pct`/`ucs_kg_cm2` populated anywhere), so no real rock example exists yet in
+       Raahi's uploaded data.** The rock logic was instead verified against a documented
+       synthetic case (Basalt, Grade II weathering, RQD 68%, UCS 450 kg/cm2) matching
+       textbook Deere/ISRM classification boundaries exactly -- clearly not a real-project
+       test, noted here so this isn't mistaken for one. `py_compile` clean on the whole
+       backend tree; `tsc --ignoreConfig --noResolve` on the 2 changed frontend files shows
+       only the same missing-module/implicit-any noise every other page in this repo shows
+       (no `TS1xxx` real syntax errors).
+     - **Not done / still open:** no real rock test data exists yet -- first real borehole
+       with rock layers uploaded should be treated as the actual rock-path test. No
+       `npm run build`/live browser test was possible from this sandbox (no network to
+       install frontend deps) -- needs Raahi's live deploy. Liquefaction susceptibility,
+       bearing-capacity suitability, or any other calculator-adjacent judgement was
+       deliberately NOT added to this layer -- scope was classification/consistency/rock-
+       quality/summary only, per the brief.
+
 ---
 
 ## How to give Raahi an update (workflow reminder for whoever's helping)

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { ArrowLeft, Pencil, Check, X, Plus, Trash2, AlertTriangle } from 'lucide-react'
+import { ArrowLeft, Pencil, Check, X, Plus, Trash2, AlertTriangle, FlaskConical, ChevronDown, ChevronUp } from 'lucide-react'
 import { api } from '../api/client'
 
 type SoilLayer = Record<string, any>
@@ -73,11 +73,30 @@ export default function ProjectBoreholeDetail() {
   const [addingLayer, setAddingLayer] = useState(false)
   const [newLayerDraft, setNewLayerDraft] = useState<Record<string, any>>({})
 
+  // Step 6 (23 Aug 2026) -- Soil & Rock Automatic Interpretation Engine.
+  // Loaded from its own endpoint (never mixed into `bh`/getBorehole above)
+  // and re-fetched whenever layer data changes, since edits can change
+  // classifications/consistency/rock-quality terms.
+  const [interp, setInterp] = useState<any>(null)
+  const [interpError, setInterpError] = useState<string | null>(null)
+  const [expandedLayerId, setExpandedLayerId] = useState<string | null>(null)
+
+  async function loadInterpretation() {
+    if (!boreholeId) return
+    try {
+      setInterp(await api.getBoreholeInterpretation(boreholeId))
+      setInterpError(null)
+    } catch (e: any) {
+      setInterpError(e.message || 'Could not load the engineering interpretation.')
+    }
+  }
+
   async function load() {
     if (!boreholeId) return
     setLoading(true)
     try {
       setBh(await api.getBorehole(boreholeId))
+      await loadInterpretation()
     } catch (e: any) {
       setError(e.message || 'Could not load this borehole.')
     } finally {
@@ -120,6 +139,7 @@ export default function ProjectBoreholeDetail() {
       const updated = await api.updateSoilLayer(boreholeId, editingLayerId, payload)
       setBh(updated)
       setEditingLayerId(null)
+      loadInterpretation()
     } catch (e: any) {
       setError(e.message || 'Could not save this layer -- check the values (e.g. RQD/Core Recovery must be 0-100).')
     }
@@ -130,6 +150,7 @@ export default function ProjectBoreholeDetail() {
     if (!confirm('Delete this layer? This cannot be undone.')) return
     try {
       setBh(await api.deleteSoilLayer(boreholeId, layerId))
+      loadInterpretation()
     } catch (e: any) {
       setError(e.message || 'Could not delete this layer.')
     }
@@ -152,6 +173,7 @@ export default function ProjectBoreholeDetail() {
       setBh(updated)
       setAddingLayer(false)
       setNewLayerDraft({})
+      loadInterpretation()
     } catch (e: any) {
       setError(e.message || 'Could not add this layer -- check the values.')
     }
@@ -275,6 +297,88 @@ export default function ProjectBoreholeDetail() {
           </tbody>
         </table>
       </div>
+
+      {/* Step 6 (23 Aug 2026) -- Soil & Rock Automatic Interpretation Engine.
+          Read-only, derived from the raw layer data above -- never edits it.
+          See app/services/soil_rock_interpretation.py for the logic and its
+          documented data-availability limitations. */}
+      <div className="flex items-center justify-between mt-8 mb-3">
+        <h2 className="font-display text-base text-slate-100 flex items-center gap-2">
+          <FlaskConical size={16} className="text-amber-400" /> Engineering Interpretation
+        </h2>
+        {interp && (
+          <span className="text-xs text-slate-500">
+            {interp.total_layers - interp.layers_with_insufficient_data} of {interp.total_layers} layers fully interpreted
+            {interp.layers_with_insufficient_data > 0 && (
+              <span className="text-amber-400"> · {interp.layers_with_insufficient_data} flagged (insufficient data)</span>
+            )}
+          </span>
+        )}
+      </div>
+
+      {interpError && (
+        <div className="glass p-3 mb-4 text-sm text-rose-400 flex items-center gap-2">
+          <AlertTriangle size={14} className="shrink-0" /> {interpError}
+        </div>
+      )}
+
+      {interp && (
+        <div className="glass divide-y divide-white/5">
+          {interp.layers.map((r: any) => {
+            const expanded = expandedLayerId === r.layer_id
+            const hasGaps = r.insufficient_data?.length > 0
+            return (
+              <div key={r.layer_id} className="p-3">
+                <button
+                  className="w-full flex items-start justify-between gap-3 text-left"
+                  onClick={() => setExpandedLayerId(expanded ? null : r.layer_id)}
+                >
+                  <div className="flex-1">
+                    <span className="text-xs text-slate-500 mr-2">{r.layer_kind === 'rock' ? 'Rock' : 'Soil'}</span>
+                    <span className="text-sm text-slate-200">{r.summary}</span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {hasGaps && <AlertTriangle size={13} className="text-amber-400" />}
+                    {expanded ? <ChevronUp size={14} className="text-slate-500" /> : <ChevronDown size={14} className="text-slate-500" />}
+                  </div>
+                </button>
+
+                {expanded && (
+                  <div className="mt-3 pl-1 text-xs text-slate-400 space-y-3">
+                    {r.layer_kind === 'soil' && r.soil && (
+                      <>
+                        <div>
+                          <div className="text-slate-300 mb-1">USCS Classification — {r.soil.classification.confidence || 'not determined'}</div>
+                          {r.soil.classification.basis.map((b: string, i: number) => <div key={i}>· Basis: {b}</div>)}
+                        </div>
+                        <div>
+                          <div className="text-slate-300 mb-1">Consistency / Density</div>
+                          {r.soil.consistency_or_density.basis.map((b: string, i: number) => <div key={i}>· Basis: {b}</div>)}
+                        </div>
+                      </>
+                    )}
+                    {r.layer_kind === 'rock' && r.rock && (
+                      <div>
+                        <div className="text-slate-300 mb-1">Rock Quality</div>
+                        {r.rock.basis.map((b: string, i: number) => <div key={i}>· Basis: {b}</div>)}
+                      </div>
+                    )}
+                    {hasGaps && (
+                      <div>
+                        <div className="text-amber-400 mb-1">Insufficient data</div>
+                        {r.insufficient_data.map((msg: string, i: number) => <div key={i}>· {msg}</div>)}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+          {interp.layers.length === 0 && (
+            <div className="p-6 text-center text-slate-500 text-sm">No layers to interpret yet.</div>
+          )}
+        </div>
+      )}
     </div>
   )
 }
