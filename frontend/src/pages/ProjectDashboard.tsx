@@ -99,10 +99,10 @@ export default function ProjectDashboard() {
         <div className="space-y-2 mb-8">
           {project.boreholes.map((bh) => (
             <div key={bh.id} className="glass px-4 py-3 flex items-center justify-between">
-              <div>
+              <Link to={`/projects/${id}/boreholes/${bh.id}`} className="flex-1 hover:opacity-80">
                 <div className="text-sm text-slate-200 font-medium">{bh.borehole_id}</div>
                 <div className="text-xs text-slate-500">{bh.layers.length} layer{bh.layers.length === 1 ? '' : 's'}{bh.water_table_depth_m != null ? ` • Water table ${bh.water_table_depth_m}m` : ''}</div>
-              </div>
+              </Link>
               <button onClick={() => unlink(bh.id)} className="text-xs text-slate-500 hover:text-rose-400 flex items-center gap-1">
                 <X size={12} /> Unlink
               </button>

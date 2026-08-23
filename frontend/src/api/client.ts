@@ -316,7 +316,15 @@ export const api = {
   listBoreholes: (opts?: { unassigned?: boolean }) =>
     request<any[]>(`/api/lab-data${opts?.unassigned ? '?unassigned=true' : ''}`),
   getBorehole: (id: string) => request<any>(`/api/lab-data/${id}`),
+  updateBorehole: (id: string, payload: Record<string, any>) =>
+    request<any>(`/api/lab-data/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deleteBorehole: (id: string) => request(`/api/lab-data/${id}`, { method: 'DELETE' }),
+  addSoilLayer: (boreholeId: string, payload: Record<string, any>) =>
+    request<any>(`/api/lab-data/${boreholeId}/layers`, { method: 'POST', body: JSON.stringify(payload) }),
+  updateSoilLayer: (boreholeId: string, layerId: string, payload: Record<string, any>) =>
+    request<any>(`/api/lab-data/${boreholeId}/layers/${layerId}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteSoilLayer: (boreholeId: string, layerId: string) =>
+    request<any>(`/api/lab-data/${boreholeId}/layers/${layerId}`, { method: 'DELETE' }),
 
   // Projects module (Step 4, 22 Aug 2026)
   listProjects: () => request<any[]>('/api/projects'),

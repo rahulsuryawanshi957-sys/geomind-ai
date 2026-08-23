@@ -1,5 +1,86 @@
 # RaahiGeo — Status Summary
 
+## Step 5 — 22 Aug 2026: Strengthened Borehole + Lab Data Engine
+
+**What was found on inspection:** the data model already covers everything asked for --
+multiple boreholes, coordinates/RL/depth, soil AND rock layers, SPT/sample data,
+groundwater (`water_table_depth_m`), and lab test results (density, Gs, moisture,
+cohesion, friction angle, Cc, e0, fines%, plus rock: weathering grade, core recovery,
+RQD, UCS) -- all as columns directly on `SoilLayer`, one row per depth interval. That
+IS the "link between layers and lab results" asked for: each layer already carries its
+own lab results as part of the same row, not a separate table needing a join. **No new
+database columns were needed this step.**
+
+What genuinely didn't exist yet: (1) validation only checked From/To depth were present
+and in order -- nothing checked if a value was physically implausible (e.g. RQD > 100%,
+negative SPT N); and (2) there was NO way to edit saved borehole/layer data at all --
+only Excel upload (create) and whole-borehole delete existed. Both are now built.
+
+**Backend (all additive, existing upload/list/delete endpoints untouched):**
+- `app/services/lab_data.py` -- two new functions: `validate_layer_ranges()` (physically-
+  plausible-range checks: SPT N 0-500, moisture/fines/core-recovery/RQD 0-100%, specific
+  gravity 1.5-3.2, friction angle 0-55°, bulk density 1.0-3.2 t/m³) and
+  `check_layer_continuity()` (flags undocumented gaps/overlaps between a borehole's
+  layers once sorted by depth).
+- `app/routers/lab_data.py`'s upload endpoint now runs both checks per row/borehole and
+  appends clear messages to the existing `warnings` array (e.g. *"BH-01: row 4 -- RQD (%)
+  (150) is outside the expected 0-100 range (saved anyway -- please verify against the
+  source sheet)."*) -- warnings only, never blocks a save, matching the existing
+  skip/warn philosophy so one questionable row doesn't lose the rest of a real file.
+- **New edit endpoints** (same router, same tables): `PATCH /api/lab-data/{id}` (edit
+  borehole metadata), `POST /api/lab-data/{id}/layers` (add a layer by hand),
+  `PATCH /api/lab-data/{id}/layers/{layer_id}` (edit a layer), `DELETE
+  /api/lab-data/{id}/layers/{layer_id}` (remove one layer). The manual add/edit
+  endpoints treat range issues as a hard 400 error (unlike upload's warnings) since
+  there's no "rest of the file" to still save for a single deliberate edit.
+- `app/schemas.py` -- `BoreholeProfileUpdate`, `SoilLayerUpdate`, `SoilLayerCreate`.
+
+**Frontend (new page, existing Lab Data Import / Borehole Log / Soil Profile pages
+untouched):**
+- `pages/ProjectBoreholeDetail.tsx` (new) -- the "clean project-wise view" asked for:
+  open any linked borehole from the Project Dashboard to see its full metadata and every
+  layer in a table, edit any field inline, add a brand new layer, or delete one -- all
+  saved immediately via the new endpoints above.
+- `pages/ProjectDashboard.tsx` -- borehole rows now link to this new detail page (only
+  the row's link target changed; unlink button/behaviour untouched).
+- `App.tsx` -- new route `/projects/:projectId/boreholes/:boreholeId`.
+- `api/client.ts` -- `updateBorehole`, `addSoilLayer`, `updateSoilLayer`, `deleteSoilLayer`.
+
+**Verification done in this sandbox:**
+- The two new validation functions were tested standalone (SQLAlchemy/pydantic aren't
+  installed here) against 7 cases: all-valid input, From>=To, out-of-range RQD/N-value/
+  specific-gravity (3 issues caught correctly), a 0.5m gap between layers, a 0.2m overlap,
+  perfectly continuous layers, and all-optional-fields-blank (no false positives / no
+  crash on sparse real-world data). All 7 passed.
+- A `sqlite3` simulation of the 4 new endpoints' exact SQL: PATCH borehole metadata only
+  changes the supplied field (others untouched); add a layer; PATCH a layer's `n_value`
+  only (from_m/to_m untouched); confirmed a layer CANNOT be edited by passing the wrong
+  borehole ID in the URL (0 rows match -- no cross-borehole edit path exists); delete a
+  layer. All passed.
+- `python3 -m py_compile` clean across the whole backend tree.
+- TypeScript syntax-checked via a globally-installed `tsc --noResolve` (npm install
+  itself still fails in this sandbox -- registry blocked) -- only the same "module not
+  found"/"implicit any" noise every existing file shows the same way; no unexpected
+  error codes, so no syntax errors were introduced.
+- **Could not do from this sandbox:** an actual `npm run build` or live browser test (no
+  network to install frontend deps). The real test -- open a project, add/import
+  boreholes, edit a layer, reload, confirm the edit persisted, and confirm existing
+  calculators still read borehole data correctly -- needs to happen on Raahi's live
+  deploy.
+
+**Not done / still open:**
+- No bulk/multi-row edit (e.g. paste a block of values across many layers at once) --
+  editing is one field or one layer at a time.
+- The manual add/edit endpoints don't run the cross-layer continuity check (that's a
+  whole-borehole check, run once at upload time) -- editing a single layer's depth by
+  hand won't warn about a gap/overlap it creates with its neighbours. A worthwhile
+  follow-up, not built now to keep this step to what was asked.
+- Existing calculators/Batch Analysis/Soil Profile Viewer/Borehole Log/reports were not
+  touched at all and should behave exactly as before -- please flag immediately if
+  anything there looks different after this deploy.
+
+---
+
 ## Step 4 — 22 Aug 2026: Projects module
 
 **What was built:** a new Projects workspace that existing Boreholes/Lab Data can be

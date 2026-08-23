@@ -51,6 +51,71 @@ EXAMPLE_ROWS = [
 ]
 
 
+def validate_layer_ranges(data: dict) -> list[str]:
+    """
+    Physically-plausible-range checks for one soil/rock layer (Step 5, 22 Aug
+    2026 -- "Strengthen the Borehole + Lab Data Engine").
+
+    Used in two places with two different severities:
+    (a) per-row during Excel upload (routers/lab_data.py's upload endpoint)
+        -- issues are appended as WARNINGS, not blocking, so one questionable
+        row from a real-world file doesn't lose the rest of a genuinely fine
+        borehole. Matches the existing skip/warn philosophy already used for
+        missing From/To depth.
+    (b) manually adding/editing a single layer (routers/lab_data.py's
+        add_layer/update_layer) -- raised as a hard 400 error instead, since
+        there's no "rest of the file" to still save in that case; a manual
+        edit is one deliberate change, so it's caught before it's saved.
+
+    Ranges are deliberately generous (a sanity net, not an engineering
+    judgment call) -- real soils occasionally sit near an edge case, and
+    this should catch data-entry mistakes (e.g. a misplaced decimal, RQD
+    entered as a fraction instead of a percentage) without rejecting
+    legitimate unusual values.
+    """
+    issues: list[str] = []
+
+    def _check_range(key: str, label: str, low: float, high: float):
+        v = data.get(key)
+        if v is not None and not (low <= v <= high):
+            issues.append(f"{label} ({v}) is outside the expected {low}-{high} range")
+
+    from_m, to_m = data.get("from_m"), data.get("to_m")
+    if from_m is not None and to_m is not None and from_m >= to_m:
+        issues.append(f"From depth ({from_m}m) must be less than To depth ({to_m}m)")
+
+    _check_range("n_value", "SPT N-value", 0, 500)
+    _check_range("moisture_content_pct", "Moisture content (%)", 0, 100)
+    _check_range("fines_content_pct", "Fines content (%)", 0, 100)
+    _check_range("core_recovery_pct", "Core recovery (%)", 0, 100)
+    _check_range("rqd_pct", "RQD (%)", 0, 100)
+    _check_range("specific_gravity", "Specific gravity", 1.5, 3.2)
+    _check_range("friction_angle_deg", "Friction angle (deg)", 0, 55)
+    _check_range("bulk_density_t_m3", "Bulk density (t/m3)", 1.0, 3.2)
+    return issues
+
+
+def check_layer_continuity(layers: list[dict], tolerance_m: float = 0.05) -> list[str]:
+    """
+    Flags gaps/overlaps between consecutive layers of the SAME borehole once
+    sorted by depth (Step 5, 22 Aug 2026) -- e.g. layer 1 ends at 3.0m but
+    layer 2 starts at 3.5m (an undocumented 0.5m gap) or starts at 2.8m (a
+    0.2m overlap). Both are common real transcription mistakes in a borehole
+    log. Always a warning, never blocking -- some real sites genuinely do
+    have undocumented/unsampled intervals, so this flags for a human to
+    check rather than assuming it's wrong.
+    """
+    warnings = []
+    ordered = sorted((l for l in layers if l.get("from_m") is not None and l.get("to_m") is not None), key=lambda l: l["from_m"])
+    for prev, cur in zip(ordered, ordered[1:]):
+        gap = cur["from_m"] - prev["to_m"]
+        if gap > tolerance_m:
+            warnings.append(f"Gap of {gap:.2f}m between {prev['from_m']}-{prev['to_m']}m and {cur['from_m']}-{cur['to_m']}m -- check for a missing layer/interval.")
+        elif gap < -tolerance_m:
+            warnings.append(f"Overlap of {-gap:.2f}m between {prev['from_m']}-{prev['to_m']}m and {cur['from_m']}-{cur['to_m']}m -- check the depths.")
+    return warnings
+
+
 def build_template() -> bytes:
     wb = Workbook()
     ws = wb.active

@@ -6,8 +6,8 @@ import io
 import hashlib
 from app.database import get_db
 from app.models import BoreholeProfile, SoilLayer
-from app.schemas import BoreholeProfileOut
-from app.services.lab_data import build_template, parse_uploaded_workbook_auto
+from app.schemas import BoreholeProfileOut, BoreholeProfileUpdate, SoilLayerUpdate, SoilLayerCreate
+from app.services.lab_data import build_template, parse_uploaded_workbook_auto, validate_layer_ranges, check_layer_continuity
 from app.config import logger
 
 router = APIRouter(prefix="/api/lab-data", tags=["lab-data"])
@@ -141,6 +141,24 @@ async def upload_lab_data(
             db.flush()  # populates layer.id before commit() can expire it
             good_layers_out.append({"id": layer.id, **layer_data})
 
+            # Step 5 (22 Aug 2026): physically-plausible-range checks (SPT N,
+            # RQD/core recovery %, moisture/fines %, specific gravity, friction
+            # angle, density) -- warnings only, never blocks the save, same
+            # skip/warn philosophy as the depth checks above. See
+            # validate_layer_ranges' own docstring for why this is a warning
+            # here but a hard error for a manual single-layer add/edit below.
+            range_issues = validate_layer_ranges(layer_data)
+            if range_issues:
+                extra_warnings.append(f"{bh_id}: row {i + 1} -- " + "; ".join(range_issues) + " (saved anyway -- please verify against the source sheet).")
+
+        # Step 5 (22 Aug 2026): flag undocumented gaps/overlaps between this
+        # borehole's layers once all its rows are in -- e.g. one layer ends
+        # at 3.0m but the next starts at 3.5m. Always a warning: some real
+        # sites do have genuine unsampled intervals, so this is a "please
+        # check" flag for the engineer, not an assumption that it's wrong.
+        for msg in check_layer_continuity(good_layers_out):
+            extra_warnings.append(f"{bh_id}: {msg}")
+
         if not good_layers_out:
             extra_warnings.append(
                 f"{bh_id}: NO usable layers found in this file -- borehole profile created empty. "
@@ -209,3 +227,83 @@ def delete_borehole(profile_id: str, db: Session = Depends(get_db)):
     db.delete(profile)
     db.commit()
     return {"status": "deleted"}
+
+
+# ---------------------------------------------------------------------------
+# Step 5 (22 Aug 2026) -- "Strengthen the Borehole + Lab Data Engine":
+# manual inspect/edit endpoints. Excel upload (above) remains the primary way
+# data gets in; these exist for correcting a mis-read value, filling in a
+# field the source sheet didn't have, or adding/removing a single layer,
+# without needing to re-upload and re-parse the whole file. No new tables --
+# reuses the exact same BoreholeProfile/SoilLayer rows the upload path
+# writes to.
+# ---------------------------------------------------------------------------
+
+@router.patch("/{profile_id}", response_model=BoreholeProfileOut)
+def update_borehole(profile_id: str, payload: BoreholeProfileUpdate, db: Session = Depends(get_db)):
+    profile = db.query(BoreholeProfile).filter(BoreholeProfile.id == profile_id).first()
+    if not profile:
+        raise HTTPException(404, "Borehole profile not found")
+    updates = payload.model_dump(exclude_unset=True)
+    if updates.get("borehole_id") is not None and not str(updates["borehole_id"]).strip():
+        raise HTTPException(400, "Borehole ID cannot be blank.")
+    for field, value in updates.items():
+        setattr(profile, field, value)
+    db.commit()
+    db.refresh(profile)
+    logger.info(f"[lab_data] Updated borehole profile {profile_id}")
+    return profile
+
+
+@router.post("/{profile_id}/layers", response_model=BoreholeProfileOut)
+def add_layer(profile_id: str, payload: SoilLayerCreate, db: Session = Depends(get_db)):
+    profile = db.query(BoreholeProfile).filter(BoreholeProfile.id == profile_id).first()
+    if not profile:
+        raise HTTPException(404, "Borehole profile not found")
+    data = payload.model_dump(exclude_unset=True)
+    issues = validate_layer_ranges(data)
+    if issues:
+        # Hard error here (unlike the upload path's warnings) -- this is one
+        # deliberate manual entry, not a big file where skipping a bad row
+        # and keeping the rest makes sense. See validate_layer_ranges' docstring.
+        raise HTTPException(400, "; ".join(issues))
+    layer = SoilLayer(borehole_id_fk=profile_id, **data)
+    db.add(layer)
+    db.commit()
+    db.refresh(profile)
+    logger.info(f"[lab_data] Added a layer to borehole {profile_id}")
+    return profile
+
+
+@router.patch("/{profile_id}/layers/{layer_id}", response_model=BoreholeProfileOut)
+def update_layer(profile_id: str, layer_id: str, payload: SoilLayerUpdate, db: Session = Depends(get_db)):
+    layer = db.query(SoilLayer).filter(SoilLayer.id == layer_id, SoilLayer.borehole_id_fk == profile_id).first()
+    if not layer:
+        raise HTTPException(404, "Layer not found in this borehole")
+    updates = payload.model_dump(exclude_unset=True)
+    # Validate against the MERGED result (existing values + this edit's
+    # changes) so e.g. editing only `n_value` still gets checked against the
+    # layer's existing from_m/to_m, not just the one field being changed.
+    current = {c.name: getattr(layer, c.name) for c in SoilLayer.__table__.columns}
+    merged = {**current, **updates}
+    issues = validate_layer_ranges(merged)
+    if issues:
+        raise HTTPException(400, "; ".join(issues))
+    for field, value in updates.items():
+        setattr(layer, field, value)
+    db.commit()
+    profile = db.query(BoreholeProfile).filter(BoreholeProfile.id == profile_id).first()
+    logger.info(f"[lab_data] Updated layer {layer_id} on borehole {profile_id}")
+    return profile
+
+
+@router.delete("/{profile_id}/layers/{layer_id}", response_model=BoreholeProfileOut)
+def delete_layer(profile_id: str, layer_id: str, db: Session = Depends(get_db)):
+    layer = db.query(SoilLayer).filter(SoilLayer.id == layer_id, SoilLayer.borehole_id_fk == profile_id).first()
+    if not layer:
+        raise HTTPException(404, "Layer not found in this borehole")
+    db.delete(layer)
+    db.commit()
+    profile = db.query(BoreholeProfile).filter(BoreholeProfile.id == profile_id).first()
+    logger.info(f"[lab_data] Deleted layer {layer_id} from borehole {profile_id}")
+    return profile

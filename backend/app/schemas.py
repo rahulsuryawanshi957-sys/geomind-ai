@@ -375,6 +375,48 @@ class BoreholeProfileOut(BaseModel):
         from_attributes = True
 
 
+class BoreholeProfileUpdate(BaseModel):
+    """PATCH semantics -- only supplied fields change (Step 5, 22 Aug 2026)."""
+    borehole_id: str | None = None
+    project_name: str | None = None
+    water_table_depth_m: float | None = None
+    easting: float | None = None
+    northing: float | None = None
+    rl_m: float | None = None
+    date_of_boring: str | None = None
+    project_number: str | None = None
+
+
+class SoilLayerUpdate(BaseModel):
+    """PATCH semantics for editing one saved layer (Step 5, 22 Aug 2026)."""
+    from_m: float | None = None
+    to_m: float | None = None
+    description: str | None = None
+    classification: str | None = None
+    sample_id: str | None = None
+    sample_type: str | None = None
+    n_value: float | None = None
+    bulk_density_t_m3: float | None = None
+    specific_gravity: float | None = None
+    moisture_content_pct: float | None = None
+    cohesion_t_m2: float | None = None
+    friction_angle_deg: float | None = None
+    compression_index_cc: float | None = None
+    initial_void_ratio_e0: float | None = None
+    fines_content_pct: float | None = None
+    rock_type: str | None = None
+    weathering_grade: str | None = None
+    core_recovery_pct: float | None = None
+    rqd_pct: float | None = None
+    ucs_kg_cm2: float | None = None
+
+
+class SoilLayerCreate(SoilLayerUpdate):
+    """Manually adding one new layer to an existing borehole -- from_m/to_m are required here (unlike the update schema) since a brand new layer needs a depth interval to mean anything."""
+    from_m: float
+    to_m: float
+
+
 class ProjectCreate(BaseModel):
     name: str
     client: str | None = None
