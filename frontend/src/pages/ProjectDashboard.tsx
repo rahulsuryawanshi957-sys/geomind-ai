@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import {
   ArrowLeft, Building2, MapPin, Hash, Layers3, Link2, X, Trash2,
-  FileText, Calculator, FileBarChart, Construction,
+  FileText, Calculator, FileBarChart, Construction, LayoutDashboard,
+  Droplets, FlaskConical, ChevronDown, ChevronUp, AlertTriangle,
 } from 'lucide-react'
 import { api } from '../api/client'
 
@@ -28,11 +29,24 @@ export default function ProjectDashboard() {
   const [error, setError] = useState<string | null>(null)
   const [showLinkPicker, setShowLinkPicker] = useState(false)
 
+  // Step 7 (23 Aug 2026) -- Investigation Dashboard. Own endpoint/state,
+  // loaded alongside the project itself but never mixed into `project`'s
+  // shape -- purely additive, read-only.
+  const [dash, setDash] = useState<any>(null)
+  const [dashError, setDashError] = useState<string | null>(null)
+  const [warningsExpanded, setWarningsExpanded] = useState(false)
+
   async function load() {
     if (!id) return
     setLoading(true)
     try {
       setProject(await api.getProject(id))
+      try {
+        setDash(await api.getInvestigationDashboard(id))
+        setDashError(null)
+      } catch (e: any) {
+        setDashError(e.message || 'Could not load the investigation dashboard.')
+      }
     } catch (e: any) {
       setError(e.message || 'Could not load this project.')
     } finally {
@@ -81,6 +95,122 @@ export default function ProjectDashboard() {
           </button>
         </div>
       </div>
+
+      {/* Step 7 (23 Aug 2026) -- Investigation Dashboard. Read-only rollup of
+          this project's linked boreholes: reuses Step 5's data-quality
+          checks and Step 6's interpretation engine (see
+          app/services/investigation_dashboard.py) -- no new design
+          calculations here, purely a summary/read view. */}
+      <div className="flex items-center gap-2 mb-3">
+        <LayoutDashboard size={16} className="text-sky-400" />
+        <h2 className="font-display text-base text-slate-100">Investigation Dashboard</h2>
+      </div>
+
+      {dashError && (
+        <div className="glass p-3 mb-6 text-sm text-rose-400 flex items-center gap-2">
+          <AlertTriangle size={14} className="shrink-0" /> {dashError}
+        </div>
+      )}
+
+      {dash && (
+        <div className="mb-8 space-y-4">
+          {/* Top stat row */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <StatCard label="Boreholes" value={dash.total_boreholes} />
+            <StatCard label="Total layers" value={dash.layer_summary.total_layers} sub={`${dash.layer_summary.soil_layers} soil / ${dash.layer_summary.rock_layers} rock`} />
+            <StatCard
+              label="Interpreted"
+              value={`${dash.interpretation_status.layers_interpreted}/${dash.interpretation_status.total_layers}`}
+              sub={dash.interpretation_status.layers_flagged_insufficient_data > 0 ? `${dash.interpretation_status.layers_flagged_insufficient_data} flagged` : 'all complete'}
+              warn={dash.interpretation_status.layers_flagged_insufficient_data > 0}
+            />
+            <StatCard
+              label="Data-quality warnings"
+              value={dash.data_quality_warnings.length}
+              warn={dash.data_quality_warnings.length > 0}
+            />
+          </div>
+
+          {/* Borehole locations / details */}
+          <div className="glass p-4">
+            <div className="text-sm text-slate-300 mb-3 flex items-center gap-1.5"><MapPin size={14} className="text-violet-400" /> Borehole locations & details</div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="text-slate-500 border-b border-white/5">
+                    <th className="text-left font-normal py-1.5 pr-3">Borehole</th>
+                    <th className="text-left font-normal py-1.5 pr-3">Easting</th>
+                    <th className="text-left font-normal py-1.5 pr-3">Northing</th>
+                    <th className="text-left font-normal py-1.5 pr-3">RL (m)</th>
+                    <th className="text-left font-normal py-1.5 pr-3">Date of boring</th>
+                    <th className="text-left font-normal py-1.5 pr-3">Water table</th>
+                    <th className="text-left font-normal py-1.5 pr-3">Layers</th>
+                    <th className="text-left font-normal py-1.5">Max depth</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dash.borehole_locations.map((b: any) => (
+                    <tr key={b.id} className="border-b border-white/5 last:border-0">
+                      <td className="py-1.5 pr-3 text-slate-200">
+                        <Link to={`/projects/${id}/boreholes/${b.id}`} className="hover:underline">{b.borehole_id}</Link>
+                      </td>
+                      <td className="py-1.5 pr-3 text-slate-400">{b.easting ?? '—'}</td>
+                      <td className="py-1.5 pr-3 text-slate-400">{b.northing ?? '—'}</td>
+                      <td className="py-1.5 pr-3 text-slate-400">{b.rl_m ?? '—'}</td>
+                      <td className="py-1.5 pr-3 text-slate-400">{b.date_of_boring ?? '—'}</td>
+                      <td className="py-1.5 pr-3 text-slate-400">{b.water_table_depth_m != null ? `${b.water_table_depth_m}m` : <span className="text-amber-400">missing</span>}</td>
+                      <td className="py-1.5 pr-3 text-slate-400">{b.layer_count}</td>
+                      <td className="py-1.5 text-slate-400">{b.max_depth_m != null ? `${b.max_depth_m}m` : '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Groundwater */}
+          <div className="glass p-4">
+            <div className="text-sm text-slate-300 mb-2 flex items-center gap-1.5"><Droplets size={14} className="text-sky-400" /> Groundwater</div>
+            {dash.groundwater.boreholes_missing_water_table.length === 0 ? (
+              <div className="text-xs text-slate-500">Water table depth recorded for every borehole.</div>
+            ) : (
+              <div className="text-xs text-amber-400">
+                Water table depth missing for: {dash.groundwater.boreholes_missing_water_table.join(', ')}
+              </div>
+            )}
+          </div>
+
+          {/* Lab data availability */}
+          <div className="glass p-4">
+            <div className="text-sm text-slate-300 mb-3 flex items-center gap-1.5"><FlaskConical size={14} className="text-amber-400" /> Available laboratory data</div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1.5 text-xs">
+              {Object.entries(dash.lab_data_availability).map(([key, v]: [string, any]) => (
+                <div key={key} className="flex items-center justify-between text-slate-400">
+                  <span>{v.label}</span>
+                  <span className={v.layers_with_data === 0 ? 'text-slate-600' : 'text-slate-300'}>{v.layers_with_data}/{v.total_layers}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Data quality warnings */}
+          {dash.data_quality_warnings.length > 0 && (
+            <div className="glass p-4">
+              <button className="w-full flex items-center justify-between text-sm text-slate-300" onClick={() => setWarningsExpanded(!warningsExpanded)}>
+                <span className="flex items-center gap-1.5"><AlertTriangle size={14} className="text-amber-400" /> Data-quality warnings ({dash.data_quality_warnings.length})</span>
+                {warningsExpanded ? <ChevronUp size={14} className="text-slate-500" /> : <ChevronDown size={14} className="text-slate-500" />}
+              </button>
+              {warningsExpanded && (
+                <div className="mt-3 space-y-1 max-h-72 overflow-y-auto text-xs text-slate-400">
+                  {dash.data_quality_warnings.map((w: any, i: number) => (
+                    <div key={i}>· <span className="text-slate-300">{w.borehole_id}</span>{w.layer_depth ? ` (${w.layer_depth})` : ''}: {w.issue}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="flex items-center justify-between mb-3">
         <h2 className="font-display text-base text-slate-100 flex items-center gap-2">
@@ -136,6 +266,16 @@ function PlaceholderCard({ icon: Icon, title, note }: { icon: any; title: string
         <Construction size={12} className="text-slate-600 ml-auto" />
       </div>
       <p className="text-xs text-slate-500">{note}</p>
+    </div>
+  )
+}
+
+function StatCard({ label, value, sub, warn }: { label: string; value: string | number; sub?: string; warn?: boolean }) {
+  return (
+    <div className="glass p-3.5">
+      <div className="text-xs text-slate-500 mb-1">{label}</div>
+      <div className={`font-display text-xl ${warn ? 'text-amber-400' : 'text-slate-100'}`}>{value}</div>
+      {sub && <div className="text-[11px] text-slate-500 mt-0.5">{sub}</div>}
     </div>
   )
 }

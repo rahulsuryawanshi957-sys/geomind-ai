@@ -77,7 +77,25 @@ def validate_layer_ranges(data: dict) -> list[str]:
 
     def _check_range(key: str, label: str, low: float, high: float):
         v = data.get(key)
-        if v is not None and not (low <= v <= high):
+        if v is None:
+            return
+        if not isinstance(v, (int, float)):
+            # Bug found 23 Aug 2026 while building Step 7 (Investigation
+            # Dashboard): this used to do `low <= v <= high` unconditionally,
+            # which crashes with a TypeError if v is a non-numeric string --
+            # and real spreadsheets genuinely contain these (e.g. a cell
+            # showing '-' for "not tested" or Excel's own '#VALUE!' error
+            # text carried straight through by the parser). That crash was
+            # already reachable from the real upload path (this function is
+            # called per-row during upload, routers/lab_data.py) any time a
+            # source file had such a cell in one of these fields -- not
+            # something Step 7 introduced, just the first thing to actually
+            # exercise it against real multi-borehole data. Reported as its
+            # own issue now instead of raising, so the rest of a genuinely
+            # fine row/file isn't lost over one unreadable cell.
+            issues.append(f"{label} ({v!r}) is not a valid number -- could not check its range")
+            return
+        if not (low <= v <= high):
             issues.append(f"{label} ({v}) is outside the expected {low}-{high} range")
 
     from_m, to_m = data.get("from_m"), data.get("to_m")

@@ -333,6 +333,9 @@ export const api = {
   // Projects module (Step 4, 22 Aug 2026)
   listProjects: () => request<any[]>('/api/projects'),
   getProject: (id: string) => request<any>(`/api/projects/${id}`),
+  // Step 7 (23 Aug 2026) -- read-only aggregation, separate endpoint from
+  // getProject above so that response is untouched.
+  getInvestigationDashboard: (id: string) => request<any>(`/api/projects/${id}/investigation-dashboard`),
   createProject: (payload: { name: string; client?: string; location?: string; project_code?: string; description?: string }) =>
     request<any>('/api/projects', { method: 'POST', body: JSON.stringify(payload) }),
   updateProject: (id: string, payload: Partial<{ name: string; client: string; location: string; project_code: string; description: string }>) =>

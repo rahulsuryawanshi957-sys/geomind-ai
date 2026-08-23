@@ -19,6 +19,7 @@ from sqlalchemy import func
 from app.database import get_db
 from app.models import Project, BoreholeProfile
 from app.schemas import ProjectCreate, ProjectUpdate, ProjectOut, ProjectDetailOut
+from app.services.investigation_dashboard import build_investigation_dashboard
 from app.config import logger
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
@@ -95,6 +96,28 @@ def get_project(project_id: str, db: Session = Depends(get_db)):
         borehole_count=len(boreholes),
         boreholes=boreholes,
     )
+
+
+# ---------------------------------------------------------------------------
+# Step 7 (23 Aug 2026) -- Investigation Dashboard. Read-only aggregation of
+# this project's linked boreholes -- reuses Step 5's validate_layer_ranges/
+# check_layer_continuity and Step 6's interpret_borehole exactly as they are
+# (see app/services/investigation_dashboard.py). Deliberately a separate
+# endpoint from GET /{project_id} above, so that response is untouched for
+# any existing consumer.
+# ---------------------------------------------------------------------------
+@router.get("/{project_id}/investigation-dashboard")
+def get_investigation_dashboard(project_id: str, db: Session = Depends(get_db)):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(404, "Project not found")
+    boreholes = (
+        db.query(BoreholeProfile)
+        .filter(BoreholeProfile.project_id == project_id)
+        .order_by(BoreholeProfile.created_at.desc())
+        .all()
+    )
+    return build_investigation_dashboard(project, boreholes)
 
 
 @router.patch("/{project_id}", response_model=ProjectOut)

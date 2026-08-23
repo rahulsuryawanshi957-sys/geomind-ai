@@ -5291,6 +5291,85 @@ scoped).
        deliberately NOT added to this layer -- scope was classification/consistency/rock-
        quality/summary only, per the brief.
 
+109. **Investigation Dashboard + per-borehole Engineering Profile built -- 23 Aug 2026.**
+     Inspected the existing Project (Step 4), Borehole/Lab Data Engine (Step 5), and Step 6
+     Engineering Interpretation before writing anything -- reused all three as-is. No schema
+     changes, no changes to any existing endpoint's response shape, no new design/bearing/
+     settlement calculations (per the brief: read-focused summary only).
+     - **New backend module:** `app/services/investigation_dashboard.py` (pure functions,
+       DB-free) -- takes a `Project` and its linked `BoreholeProfile` list (same ORM objects
+       the existing project endpoints already load, no new query pattern) and rolls up:
+       total boreholes; per-borehole location/detail (easting/northing/RL/date of boring/
+       water table/layer count/max depth); groundwater (which boreholes are missing a water
+       table reading); soil-vs-rock layer counts (reuses Step 6's `_is_rock_layer`); a
+       per-borehole SPT depth-vs-N profile (plain pass-through of stored N-values, no
+       correlation applied here -- that's Step 6's job, reported separately as
+       `interpretation_status`); available-lab-data counts across 8 index/strength/rock
+       fields; Step 6 interpretation status (**reuses `interpret_borehole()` unchanged**,
+       once per borehole); and data-quality warnings (**reuses Step 5's
+       `validate_layer_ranges()`/`check_layer_continuity()` unchanged**, run across every
+       linked borehole with each warning tagged to its borehole).
+     - **New endpoint:** `GET /api/projects/{project_id}/investigation-dashboard` in
+       `app/routers/projects.py` -- deliberately separate from the existing
+       `GET /api/projects/{project_id}`, so that response is completely unchanged for any
+       existing consumer. Read-only.
+     - **Per-borehole engineering profile:** the brief asked for one "showing the existing
+       layer-wise data and Step 6 interpretation" for each borehole -- **this already exists
+       exactly as described** (`ProjectBoreholeDetail.tsx`, built in Steps 4/6: the raw
+       layer table plus the "Engineering Interpretation" section). Reused via a link from
+       the new dashboard's borehole-locations table straight to that existing page, rather
+       than building a second, competing profile view.
+     - **Frontend:** `pages/ProjectDashboard.tsx` -- new "Investigation Dashboard" section
+       (stat cards for boreholes/layers/interpreted/warnings counts, a borehole
+       locations/details table, groundwater status, lab-data-availability grid, and a
+       collapsible data-quality-warnings list) inserted above the existing "Boreholes / Lab
+       Data" list on the project page. The existing boreholes list, link/unlink flow, and
+       placeholder cards were NOT changed. `api/client.ts` -- one new function,
+       `getInvestigationDashboard()`.
+     - **Real bug found and fixed while testing against real data (not a Step 7 feature --
+       a latent Step 5/parser issue, fixed because Step 7 couldn't be honestly tested
+       without it):** running the new dashboard against both real uploaded files crashed
+       with `TypeError: '<=' not supported between instances of 'int' and 'str'`. Root
+       cause: `app/services/bh_log_parser.py`'s cell-reading logic (`to_lab_data_format`'s
+       per-column loop) falls back to storing the **raw cell string** when a "numeric"
+       field's value can't be parsed as a float -- and the real `ASL-86-2026BH_1-4.xlsx`
+       file has cells literally containing `-` (not-tested placeholder) and `#VALUE!`
+       (Excel's own error text) in `bulk_density_t_m3`/`moisture_content_pct`/
+       `specific_gravity`/`cohesion_t_m2`/`friction_angle_deg`/`compression_index_cc`/
+       `initial_void_ratio_e0` for several layers. `validate_layer_ranges()` (Step 5) then
+       crashed comparing that string against a numeric range. **This bug was already live**
+       -- `validate_layer_ranges()` is called on every row during the real upload endpoint
+       too (see PROJECT_STATUS #107), so re-uploading this exact file today would already
+       500. Fixed minimally in `app/services/lab_data.py`'s `_check_range()`: a non-numeric
+       value is now reported as its own warning ("X is not a valid number -- could not check
+       its range") instead of raising -- the range-check behavior for genuinely numeric
+       values is completely unchanged. Also made the new dashboard's own
+       `_lab_data_availability()` count only actual numeric values as "data present" (a `-`
+       or `#VALUE!` cell is not usable lab data and shouldn't be counted as if it were).
+     - **Verification:** re-parsed both real project files (`BH_Log_Converter_Master_fixed.
+       xlsx` + `ASL-86-2026BH_1-4.xlsx`) into 5 real boreholes (1 + 4) totaling 228 real
+       layers, built into fake ORM-like objects (same attribute shape the real SQLAlchemy
+       models expose) and run through `build_investigation_dashboard()` exactly as the new
+       endpoint does -- completed without error after the fix above, producing correct
+       counts (228 total layers / 0 rock layers -- confirms neither real file has rock data,
+       consistent with Step 6's finding), a real SPT depth-vs-N profile per borehole, real
+       lab-data-availability counts (e.g. 34/228 layers with bulk density, 0/228 with RQD/
+       UCS/core recovery), a real groundwater gap (4 of the 5 real boreholes have no
+       recorded water table depth), and 351 real data-quality warnings (mostly genuine
+       undocumented depth gaps between sampled intervals -- expected for field borehole
+       logs that don't sample continuously). `py_compile` clean on the whole backend tree
+       (including the `lab_data.py` fix); `tsc --ignoreConfig --noResolve` on the 2 changed
+       frontend files shows no `TS1xxx` real syntax errors.
+     - **Not done / still open:** no live browser/`npm run build` test possible from this
+       sandbox (no network to install frontend deps) -- needs Raahi's live deploy to confirm
+       rendering, especially the borehole-locations table on a narrow phone screen (it
+       scrolls horizontally, untested on an actual device). No rock-quality summary could be
+       shown on the dashboard with real numbers since neither real file has rock data (same
+       limitation already noted under Step 6). The 351 real warnings are almost entirely
+       depth-gap notices, not necessarily errors -- worth Raahi's own judgment on which
+       gaps are genuine unsampled intervals vs. a transcription issue, this dashboard only
+       surfaces them, it doesn't judge them.
+
 ---
 
 ## How to give Raahi an update (workflow reminder for whoever's helping)
