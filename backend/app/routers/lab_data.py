@@ -180,8 +180,17 @@ async def upload_lab_data(
 
 
 @router.get("", response_model=list[BoreholeProfileOut])
-def list_boreholes(db: Session = Depends(get_db)):
-    return db.query(BoreholeProfile).order_by(BoreholeProfile.created_at.desc()).all()
+def list_boreholes(unassigned: bool = False, db: Session = Depends(get_db)):
+    """
+    unassigned=true (added for Step 4/Projects, 22 Aug 2026): only boreholes
+    with no project_id yet -- used by the Projects module's "link an existing
+    borehole" picker so it doesn't list ones already attached elsewhere.
+    Existing behaviour (no query param) is completely unchanged.
+    """
+    query = db.query(BoreholeProfile)
+    if unassigned:
+        query = query.filter(BoreholeProfile.project_id.is_(None))
+    return query.order_by(BoreholeProfile.created_at.desc()).all()
 
 
 @router.get("/{profile_id}", response_model=BoreholeProfileOut)

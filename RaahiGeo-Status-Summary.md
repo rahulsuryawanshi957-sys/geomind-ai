@@ -1,5 +1,80 @@
 # RaahiGeo — Status Summary
 
+## Step 4 — 22 Aug 2026: Projects module
+
+**What was built:** a new Projects workspace that existing Boreholes/Lab Data can be
+linked into — without rebuilding or duplicating any existing borehole/lab-data feature.
+
+**Backend (all new/changed files):**
+- `app/models.py` — new `Project` table (name, client, location, project_code,
+  description, timestamps) + a new nullable `project_id` FK column added to the
+  EXISTING `borehole_profiles` table (via the same migration pattern already used for
+  `fines_content_pct`/`source_file_hash` — see `main.py`'s `NEW_COLUMNS` list). Existing
+  boreholes are unaffected; `project_id` is simply `NULL` until linked.
+- `app/schemas.py` — `ProjectCreate`, `ProjectUpdate`, `ProjectOut`, `ProjectDetailOut`;
+  added an optional `project_id` field to the existing `BoreholeProfileOut` (backward
+  compatible — old responses just get a new `null` field).
+- `app/routers/projects.py` (new) — create / list / get / update / delete project, plus
+  link/unlink a borehole to a project. Deleting a project **unlinks** its boreholes, it
+  never deletes them — the real lab data is never at risk from a project being removed.
+- `app/routers/lab_data.py` — one additive line: `GET /api/lab-data?unassigned=true`
+  filter, used by the "link an existing borehole" picker. Existing behaviour (no query
+  param) is unchanged.
+- `main.py` — registered the new router; added `project_id` to the startup migration list.
+
+**Ownership/access control:** this app has exactly one shared login (no per-user model
+at all — see `app/auth.py`), so there's no per-project owner/permission table. Every new
+`/api/projects/...` route already sits behind the same global auth check every other
+`/api/` route does (`main.py`'s middleware) — that already is full access control for a
+single-user app. A fake multi-tenant permission layer wasn't built since there's nothing
+real for it to control yet.
+
+**Frontend (all new/changed files):**
+- `pages/Projects.tsx` (new, replaces the old placeholder) — project list + "New
+  Project" form.
+- `pages/ProjectDashboard.tsx` (new) — single project view: metadata, linked
+  boreholes (with unlink), a "link existing borehole" picker, and Documents/
+  Calculations/Reports shown as clearly-labelled "coming soon" placeholder cards (their
+  full project-scoped modules aren't built yet — matches what was asked for).
+- `api/client.ts` — added project API methods; `listBoreholes()` now accepts an
+  `{ unassigned: true }` option.
+- `App.tsx` — swapped the placeholder import for the real page, added the
+  `/projects/:id` route.
+- `components/Sidebar.tsx` — removed the "Soon" badge from the Projects nav item
+  (shared by both desktop sidebar and mobile nav, since MobileNav imports the same list).
+- Deleted `pages/planned/Projects.tsx` (superseded).
+
+**Verification done in this sandbox:**
+- `python3 -m py_compile` clean across the entire backend tree.
+- A full DB-logic simulation (stdlib `sqlite3`, since SQLAlchemy itself isn't installed
+  here): mirrored the exact SQL the new endpoints run — ran the migration against a
+  pre-existing `borehole_profiles` table with real rows, confirmed those rows are
+  untouched afterwards; then create project → link borehole → grouped-count query →
+  unassigned filter → unlink → delete-project-keeps-boreholes-but-unlinks-them. **All
+  steps passed.**
+- TypeScript check via a globally-installed `tsc` (npm install itself failed in this
+  sandbox — registry access blocked here) using `--noResolve` to work around missing
+  `node_modules`: this can't validate against React's actual type definitions, but it
+  does catch real syntax errors. Result: only "module not found"/"implicit any" noise
+  from the missing `node_modules` appeared — the same noise appears on every *existing*
+  file checked the same way (e.g. `App.tsx`, `Sidebar.tsx`) — no unexpected error codes,
+  so no syntax errors were introduced.
+- **Could not do from this sandbox:** an actual `npm run build` / real browser test —
+  no network access to install frontend dependencies here. That real end-to-end test
+  (create → open → link a borehole → reload → confirm it's still linked) needs to happen
+  on Raahi's live Render deploy after this is pushed — steps given separately.
+
+**Not done / still open:**
+- Documents/Calculations/Reports are placeholders only inside a project — they don't
+  actually filter to that project's data yet (no `project_id` was added to `Document` or
+  `CalculationLog` tables). This was explicitly in scope as "placeholder if not ready" —
+  a real follow-up step if/when project-scoped documents/calculations are wanted.
+- No bulk "link all boreholes matching this old free-text project_name" helper — linking
+  is one borehole at a time via the picker. Could be added later as a convenience, not
+  built now to keep this step to what was asked.
+
+---
+
 ## Step 3 — 22 Aug 2026: Production configuration finalized (raahigeo.in)
 
 **What was checked:** `frontend/src/api/client.ts`, `frontend/src/pages/Reports.tsx`,
@@ -11,104 +86,53 @@ correct.
 **Resolved: does raahigeo.in need to point at both frontend and backend?** No. It only
 needs to be a custom domain on the **frontend** Render Static Site. The backend keeps its
 own `geomind-ai.onrender.com` URL and is called cross-origin from the frontend — this
-works cleanly because:
-- Login uses a Bearer token stored in `localStorage`, not cookies — so there's no
-  same-origin/SameSite cookie restriction to work around.
-- `CORS_ORIGINS` on the backend already allows `https://raahigeo.in` and
-  `https://www.raahigeo.in` (from the 21 Aug fix).
-
-No `api.raahigeo.in` subdomain or any other backend-side domain change is needed.
-
-**Hardcoded-URL check (for anything that could break under a custom domain):** only 2
-found, both already safe — `frontend/src/api/client.ts` and `Reports.tsx` use
-`VITE_API_URL` first, falling back to `http://localhost:8000` only when that env var is
-unset (local dev only; production always has it set at build time). `index.html` and
-`manifest.json` use only relative paths, so they work under any domain.
+works cleanly because login uses a Bearer token in `localStorage` (no cookies, so no
+same-origin/SameSite restriction) and `CORS_ORIGINS` already allows both `raahigeo.in`
+and `www.raahigeo.in`.
 
 **Live-verified:** fetched `https://raahigeo.in` directly — resolves over HTTPS and serves
-the correct app shell, confirming the custom domain + SSL are correctly provisioned.
+the correct app shell.
 
-**Could not do from this sandbox (needs Raahi — requires login credentials):** the full
-authenticated walkthrough below. Please run through it from `https://raahigeo.in` itself
-and let me know if anything fails:
-1. Open `https://raahigeo.in` and log in
-2. Open Lab Data / Borehole list, confirm it loads
-3. Run any one calculator (e.g. Bearing Capacity) and confirm it returns a result
-4. If any documents are indexed, try a chat/search query against them
-
-**Remaining manual check (Render dashboard, not code):** under `raahigeo-frontend` →
-Settings → Custom Domains, confirm BOTH `raahigeo.in` and `www.raahigeo.in` show a
-verified/active SSL status. `CORS_ORIGINS` already allows both, but if only one is
-actually registered as a custom domain in Render, visitors on the other will hit a
-DNS/certificate error before the request ever reaches CORS.
+**Remaining manual check (Render dashboard, not code):** confirm under
+`raahigeo-frontend` → Settings → Custom Domains that BOTH `raahigeo.in` and
+`www.raahigeo.in` show verified/active SSL.
 
 ---
 
 ## Step 2 — 22 Aug 2026: Making data persistent (survive restart/redeploy)
 
-**The situation found on inspection:** the persistence architecture was
-*already fully built* in the code, in three independent, auto-switching
-pieces — it just wasn't turned on yet:
+**The situation found on inspection:** the persistence architecture was already fully
+built in the code (Postgres via `DATABASE_URL`, pgvector auto-switch, Supabase Storage
+via `SUPABASE_URL`/`SUPABASE_SERVICE_KEY`) — it just wasn't turned on yet. Raahi already
+had all three env vars set on Render before this was looked into.
 
-| What | Where it lives today (not configured) | Where it lives once configured | Switches on |
-|---|---|---|---|
-| Borehole/lab data, documents metadata, chat history, calc logs, login | Local SQLite file (`backend/data/db/raahigeo.db`) | External Postgres (e.g. Supabase free tier) | `DATABASE_URL` env var |
-| RAG search index (embedded chunks) | Local disk ChromaDB (`backend/data/chroma/`) | **pgvector, inside the same Postgres database** — no separate service | Automatically, the moment `DATABASE_URL` is Postgres (see `app/rag/vectorstore.py`) |
-| Uploaded PDF files themselves | Local disk (`backend/data/uploads/`) | Supabase Storage (bucket `documents`) | `SUPABASE_URL` + `SUPABASE_SERVICE_KEY` env vars |
+**Fix:** `backend/main.py`'s `/api/health` had a reporting bug (only checked
+`CHROMA_API_KEY`, so it wrongly said "local disk (WIPED...)" even with Postgres/pgvector
+active). Fixed, and added a `file_storage` field.
 
-**Update from Raahi:** Render's `raahigeo-backend` service already had `DATABASE_URL`,
-`SUPABASE_URL`, and `SUPABASE_SERVICE_KEY` set before this was looked into — so borehole/
-lab data was already landing in Postgres.
-
-**What was actually changed (small, code-review-only fix):**
-- `backend/main.py`'s `/api/health` endpoint had a small bug: it only checked
-  `CHROMA_API_KEY` to decide the `vector_store` status, so it kept reporting "local disk
-  (WIPED...)" even after Postgres/pgvector was correctly active. Fixed to check Postgres
-  first, and added a `file_storage` field (wasn't reported at all before).
-
-**Live-verified (commit `7c97fa7`):** `GET /api/health` now shows:
-```
-"database": "external Postgres (persistent)"
-"vector_store": "pgvector (persistent, same Postgres database)"
-"file_storage": "Supabase Storage (persistent)"
-```
-All three confirmed persistent on the actual live deploy.
-
-**Not done / still open:** the actual restart-survives-upload round-trip test (upload a
-borehole → manually restart `raahigeo-backend` on Render → confirm it's still listed
-afterwards) — recommended to Raahi as the final real-world confirmation.
+**Live-verified (commit `7c97fa7`):** `GET /api/health` shows `database`, `vector_store`,
+and `file_storage` all as persistent.
 
 ---
 
 ## Step 1 — 21 Aug 2026: "Network error" on deployed frontend (CORS)
 
-**Symptom:** Frontend deployed at the custom domain `raahigeo.in` showed
-"Network error — could not reach the server" on API calls (Lab Data upload,
-Borehole List, and potentially others), even though the backend itself was
-healthy and reachable directly.
-
-**Root cause:** the backend's default `CORS_ORIGINS` allowlist (`backend/app/config.py`)
-never included `https://raahigeo.in` / `https://www.raahigeo.in` — only
-`geomind-ai-1.onrender.com` + localhost. Browser blocked every cross-origin call before it
-reached the server, surfacing to JS as a plain "network error", not a CORS-specific one.
-`VITE_API_URL`, the frontend API client, the backend URL, and the Lab Data/Borehole List
-endpoint logic were all checked and were correct — not the cause.
-
-**Fix:** added `https://raahigeo.in,https://www.raahigeo.in` to the default `CORS_ORIGINS`
-in `backend/app/config.py`, `backend/.env.example`, and `render.yaml`.
+**Root cause:** the backend's default `CORS_ORIGINS` allowlist never included
+`https://raahigeo.in` / `https://www.raahigeo.in`. Fixed in `backend/app/config.py`,
+`.env.example`, and `render.yaml`.
 
 ---
 
 ## Current overall status
 
 RaahiGeo AI is a RAG-based geotechnical engineering assistant (React + FastAPI +
-Google Gemini) deployed on Render free tier, live at the custom domain
-`raahigeo.in` (frontend) with the backend on `geomind-ai.onrender.com`, and full
-persistence configured via Supabase (Postgres + pgvector + Storage). The Batch
-Analysis milestone (lab data import → calculators → matrix engine →
-liquefaction/pile/lateral → report generation → pile groups → soil replacement →
-comparison → method selection → formula versioning → full traceability →
-performance hardening) is complete.
+Google Gemini) deployed on Render free tier, live at the custom domain `raahigeo.in`
+(frontend) with the backend on `geomind-ai.onrender.com`, full persistence via Supabase
+(Postgres + pgvector + Storage), and a new Projects module linking existing Boreholes/
+Lab Data to project workspaces. The Batch Analysis milestone (lab data import →
+calculators → matrix engine → liquefaction/pile/lateral → report generation → pile
+groups → soil replacement → comparison → method selection → formula versioning → full
+traceability → performance hardening) is complete.
 
 For full build history, architecture, known issues, and roadmap, see
 `PROJECT_STATUS.md` in the repo root — that remains the single source of

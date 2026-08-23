@@ -360,6 +360,7 @@ class BoreholeProfileOut(BaseModel):
     id: str
     borehole_id: str
     project_name: str | None = None
+    project_id: str | None = None  # Step 4 (22 Aug 2026) -- structured Project link, separate from the free-text project_name above
     water_table_depth_m: float | None = None
     easting: float | None = None
     northing: float | None = None
@@ -372,6 +373,43 @@ class BoreholeProfileOut(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class ProjectCreate(BaseModel):
+    name: str
+    client: str | None = None
+    location: str | None = None
+    project_code: str | None = None
+    description: str | None = None
+
+
+class ProjectUpdate(BaseModel):
+    """All fields optional -- PATCH semantics, only supplied fields change (see routers/projects.py's use of exclude_unset)."""
+    name: str | None = None
+    client: str | None = None
+    location: str | None = None
+    project_code: str | None = None
+    description: str | None = None
+
+
+class ProjectOut(BaseModel):
+    id: str
+    name: str
+    client: str | None = None
+    location: str | None = None
+    project_code: str | None = None
+    description: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    borehole_count: int = 0  # computed in the router (grouped COUNT query), not a DB column -- see routers/projects.py
+
+    class Config:
+        from_attributes = True
+
+
+class ProjectDetailOut(ProjectOut):
+    """Single-project view -- same fields as ProjectOut plus the actual linked boreholes (with their layers)."""
+    boreholes: list[BoreholeProfileOut] = []
 
 
 class GroundImprovementRequest(BaseModel):

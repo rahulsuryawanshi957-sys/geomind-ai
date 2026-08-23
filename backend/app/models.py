@@ -71,6 +71,32 @@ class CalculationLog(Base):
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
 
+class Project(Base):
+    """
+    Projects module (Step 4, 22 Aug 2026) -- a workspace per site/client that
+    existing Boreholes/Lab Data can be linked into. Deliberately thin: this
+    app has exactly one login (see AppCredential/AuthSession) and no
+    multi-user/multi-tenant model at all, so there's no per-project owner or
+    access-control table -- every Project is already gated by the single
+    global auth check in main.py's middleware (same as every other /api/
+    route), which is the entire "ownership" story for a single-user app.
+    Adding a fake multi-user permission layer here would be complexity with
+    nothing real to control.
+    """
+    __tablename__ = "projects"
+
+    id = Column(String, primary_key=True, default=gen_id)
+    name = Column(String, nullable=False)
+    client = Column(String, nullable=True)
+    location = Column(String, nullable=True)
+    project_code = Column(String, nullable=True)  # human-readable project ID/number, e.g. "RG-2026-014" -- distinct from `id` (the internal uuid)
+    description = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
+
+    boreholes = relationship("BoreholeProfile", back_populates="project")
+
+
 class BoreholeProfile(Base):
     """
     A parsed borehole from an uploaded lab-data spreadsheet. This is the
@@ -82,7 +108,8 @@ class BoreholeProfile(Base):
 
     id = Column(String, primary_key=True, default=gen_id)
     borehole_id = Column(String, nullable=False)     # e.g. "BH-01" as given in the sheet
-    project_name = Column(String, nullable=True)
+    project_name = Column(String, nullable=True)      # free-text project label as typed in the lab-data sheet -- unrelated to Project below, kept as-is for backward compatibility (same free-text convention CalcConfiguration.project_name already uses)
+    project_id = Column(String, ForeignKey("projects.id"), nullable=True, index=True)  # Step 4 (22 Aug 2026) -- structured link to a Project row, set via the Projects module's link/unlink endpoints; NULL means "not yet assigned to a project", not an error
     water_table_depth_m = Column(Float, nullable=True)
     source_filename = Column(String, nullable=True)
     source_file_hash = Column(String, nullable=True, index=True)  # sha256 of the uploaded bytes -- duplicate-upload detection, added 4 Aug 2026
@@ -94,6 +121,7 @@ class BoreholeProfile(Base):
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     layers = relationship("SoilLayer", back_populates="borehole", cascade="all, delete-orphan", order_by="SoilLayer.from_m")
+    project = relationship("Project", back_populates="boreholes")
 
 
 class SoilLayer(Base):

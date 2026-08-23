@@ -24,7 +24,8 @@ import Reports from './pages/Reports'
 import CombinedReport from './pages/CombinedReport'
 import HistoryPage from './pages/HistoryPage'
 import SettingsPage from './pages/SettingsPage'
-import Projects from './pages/planned/Projects'
+import Projects from './pages/Projects'
+import ProjectDashboard from './pages/ProjectDashboard'
 import BoreholeLogs from './pages/planned/BoreholeLogs'
 import LabReports from './pages/planned/LabReports'
 import SoilProfile from './pages/planned/SoilProfile'
@@ -81,6 +82,7 @@ export default function App() {
             <Route path="/" element={<Dashboard />} />
             <Route path="/chat" element={<Chat />} />
             <Route path="/projects" element={<Projects />} />
+            <Route path="/projects/:id" element={<ProjectDashboard />} />
             <Route path="/books" element={<Books />} />
             <Route path="/is-codes" element={<Books fixedCategory="IS Codes" />} />
             <Route path="/irc-codes" element={<Books fixedCategory="IRC Codes" />} />

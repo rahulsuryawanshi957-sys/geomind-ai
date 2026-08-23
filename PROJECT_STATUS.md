@@ -5125,6 +5125,52 @@ scoped).
        if only one is actually registered as a custom domain in Render, the other will fail
        at the DNS/certificate level before it even reaches CORS.
 
+106. **Projects module built -- 22 Aug 2026.** A new workspace (`Project`: name, client,
+     location, project_code, description) that existing Boreholes/Lab Data can be linked
+     into, without rebuilding or duplicating any existing borehole/lab-data feature.
+     - **Backend:** `app/models.py` -- new `Project` table + a new nullable `project_id`
+       FK added to the EXISTING `borehole_profiles` table via the same migration pattern
+       already used for `fines_content_pct`/`source_file_hash` (see `main.py`'s
+       `NEW_COLUMNS`). `app/schemas.py` -- `ProjectCreate/Update/Out/DetailOut`, plus an
+       optional `project_id` field added to the existing `BoreholeProfileOut` (backward
+       compatible). `app/routers/projects.py` (new) -- full CRUD + link/unlink a
+       borehole; deleting a project UNLINKS its boreholes, never deletes them.
+       `app/routers/lab_data.py` -- one additive line, `?unassigned=true` filter on the
+       existing list endpoint, for the "link an existing borehole" picker.
+     - **Ownership/access control:** this app has exactly one shared login (no per-user
+       model -- see `app/auth.py`), so there's no per-project owner/permission table.
+       Every new `/api/projects/...` route already sits behind the same global auth check
+       every other `/api/` route does -- that already is full access control for a
+       single-user app. Deliberately did not build a fake multi-tenant permission layer
+       with nothing real to control.
+     - **Frontend:** `pages/Projects.tsx` (new, replaces the old "Coming Soon" placeholder)
+       -- list + create form. `pages/ProjectDashboard.tsx` (new) -- single project view:
+       metadata, linked boreholes (with unlink), a "link existing borehole" picker, and
+       Documents/Calculations/Reports shown as clearly-labelled "coming soon" placeholder
+       cards (their full project-scoped modules aren't built yet -- matches what was
+       asked). `api/client.ts`, `App.tsx` (new `/projects/:id` route), `Sidebar.tsx`
+       (removed the "Soon" badge, shared with MobileNav) updated; old placeholder file
+       deleted.
+     - **Verification:** `py_compile` clean across the backend. A full DB-logic
+       simulation using stdlib `sqlite3` (SQLAlchemy itself isn't installed in this
+       sandbox) mirrored the exact SQL every new endpoint runs -- ran the migration
+       against a pre-existing `borehole_profiles` table with real rows and confirmed they
+       were untouched, then create-project -> link -> grouped-count -> unassigned-filter
+       -> unlink -> delete-project-keeps-boreholes-but-unlinks. All steps passed. A
+       globally-installed `tsc` (frontend `npm install` itself failed here -- registry
+       blocked in this sandbox) was used with `--noResolve` to catch real syntax errors
+       despite missing `node_modules`; only the same "module not found"/"implicit any"
+       noise that appears on existing files the same way showed up -- no unexpected error
+       codes, so no syntax errors were introduced.
+     - **Not done / still open:** no actual `npm run build` or live browser test was
+       possible from this sandbox (no network to install frontend deps) -- the real
+       create -> open -> link -> reload -> verify-persisted test needs to happen on
+       Raahi's live deploy. Documents/Calculations/Reports are placeholder-only inside a
+       project (no `project_id` added to `Document`/`CalculationLog` -- that's a real
+       follow-up if project-scoped versions of those are wanted later, not attempted now).
+       No bulk "link all boreholes matching this old free-text project_name" convenience
+       tool -- linking is one borehole at a time via the picker.
+
 ---
 
 ## How to give Raahi an update (workflow reminder for whoever's helping)

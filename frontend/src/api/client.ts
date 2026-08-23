@@ -313,9 +313,23 @@ export const api = {
       attempt(1)
     }),
 
-  listBoreholes: () => request<any[]>('/api/lab-data'),
+  listBoreholes: (opts?: { unassigned?: boolean }) =>
+    request<any[]>(`/api/lab-data${opts?.unassigned ? '?unassigned=true' : ''}`),
   getBorehole: (id: string) => request<any>(`/api/lab-data/${id}`),
   deleteBorehole: (id: string) => request(`/api/lab-data/${id}`, { method: 'DELETE' }),
+
+  // Projects module (Step 4, 22 Aug 2026)
+  listProjects: () => request<any[]>('/api/projects'),
+  getProject: (id: string) => request<any>(`/api/projects/${id}`),
+  createProject: (payload: { name: string; client?: string; location?: string; project_code?: string; description?: string }) =>
+    request<any>('/api/projects', { method: 'POST', body: JSON.stringify(payload) }),
+  updateProject: (id: string, payload: Partial<{ name: string; client: string; location: string; project_code: string; description: string }>) =>
+    request<any>(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteProject: (id: string) => request<any>(`/api/projects/${id}`, { method: 'DELETE' }),
+  linkBoreholeToProject: (projectId: string, boreholeId: string) =>
+    request<any>(`/api/projects/${projectId}/boreholes/${boreholeId}`, { method: 'POST' }),
+  unlinkBoreholeFromProject: (projectId: string, boreholeId: string) =>
+    request<any>(`/api/projects/${projectId}/boreholes/${boreholeId}`, { method: 'DELETE' }),
 
   login: (username: string, password: string) =>
     request<{ token: string }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
