@@ -5433,6 +5433,113 @@ scoped).
        still miss or mis-grab a number in an unusually formatted code PDF; nothing new here
        makes that better or worse.
 
+111. **Calculation Engine + Validation framework strengthened -- 23 Aug 2026.** Audited
+     EVERY existing calculator module before changing anything: `app/services/calculators.py`
+     (Terzaghi, IS 6403 shear bearing capacity, IS 8009 settlement x2, immediate/
+     consolidation settlement, SPT correction, Rankine earth pressure, liquefaction, well
+     foundation), `app/services/pile_calculator.py` (single pile, pile group, lateral),
+     `app/services/retaining_wall_calculator.py`, and confirmed
+     `rock_bearing_capacity.py`/`rock_socket_pile.py`/`ground_improvement.py` already return
+     `formula`/`method`/`warnings`/PASS-FAIL fields. Finding: most calculators ALREADY return
+     formula/steps/assumptions/warnings -- that part of "the common structure" was already
+     solid. What was missing was consistent across all of them: no echoed input values, no
+     stated IS/IRC code reference tied to the Step 8 Knowledge Base, and no common-sense range
+     validation on top of each calculator's own hard checks.
+     - **Added (router layer only -- zero calculator logic changed for this part):**
+       `app/services/calc_validation.py` -- `check_common_input_ranges()`, a shared,
+       deliberately partial range check (angle/percentage/FOS suffixes generically, plus an
+       exact-name table for retaining_wall_calculator.py's un-suffixed phi/cohesion/gamma/kh/
+       kv/mu fields) -- warns, never blocks, and silently skips any field name it doesn't
+       recognize rather than guessing. `app/services/code_reference.py` --
+       `build_code_reference()`, a hand-maintained map of which IS/IRC code each calculator's
+       formula is actually based on (mirroring what each module's own docstring already
+       states -- nothing invented), checked against the Step 8 Knowledge Base's indexed
+       Document rows to say VERIFIED or NOT VERIFIED, never a fabricated clause. A new
+       `_finalize_result()` in `app/routers/calculators.py`, wired into all 9 single-calculator
+       endpoints (`/run` + `/liquefaction`, `/pile`, `/pile-group`, `/lateral`,
+       `/retaining-wall`, `/rock-sbc`, `/ground-improvement`, `/rock-socket-pile`) -- adds
+       `calculator_type`, `input_values`, `code_reference`, and merges the new range warnings
+       into each calculator's own `warnings` list, while every original field (formula, steps,
+       assumptions, existing warnings, PASS/FAIL statuses) passes through byte-for-byte
+       unchanged. **Batch Analysis endpoints (`batch_matrix`) deliberately left untouched**,
+       per what was asked. `CalculationLog.result_json` now stores the enveloped result
+       (code reference + range warnings included), not just the bare calculation, so the
+       saved trace shows what was verified/flagged AT THE TIME even if the Knowledge Base
+       changes later. `combined_report_builder.py`'s `_SKIP_RESULT_KEYS` got one addition
+       (`input_values`) so the report doesn't show inputs twice (once from `CalculationLog.
+       inputs_json`, once from the new enveloped field) -- everything else in that file is
+       unchanged, including that `code_reference` DOES still show in reports.
+     - **A real bug found and fixed in `pile_calculator.py`:** the skin-friction AND
+       end-bearing segment loops (single pile, and the pile-group block-failure equivalent --
+       4 call sites total) required BOTH cohesion AND friction angle to be resolvable for
+       every depth segment, or hard-failed/silently skipped that segment. But real lab data
+       normally records only ONE of the two per soil type -- a clay layer has `cohesion_t_m2`
+       and leaves `friction_angle_deg` blank; a sand layer has `n_value` and also leaves
+       `friction_angle_deg` blank (friction angle is rarely a directly-recorded lab field).
+       This meant an entirely ordinary clay-over-sand borehole -- with NO layer anywhere
+       reporting `friction_angle_deg`, which is the NORMAL case -- would hard-fail unless
+       someone manually typed a friction angle as an override for every segment. Traced this
+       against how the rest of the function already behaves: `_alpha_is2911(cohesion=0)`
+       already returns a sensible 1.0, `_alpha_irc78(n_value=None)` already defaults to 0.4,
+       and `tan(0)=0` already makes a zero friction angle's contribution correctly vanish --
+       so the missing-BOTH-required check was inconsistent with how gracefully the rest of the
+       function treats a soil type simply not having a given property. **Fix:** density
+       (`bulk_density_t_m3`) is still a hard requirement (no safe default -- it drives
+       effective overburden everywhere below); at least ONE of cohesion/phi must still be
+       resolvable somewhere (still hard-errors if genuinely NEITHER exists anywhere in the
+       borehole); but if only one is missing, it now defaults to 0.0 (a physically valid
+       "this soil type doesn't have this property" case) WITH a clear warning added to the
+       result explaining exactly which segment and which value was defaulted, rather than
+       either a silent number or an unnecessary hard failure. Applied identically at all 4
+       call sites (single-pile skin friction, single-pile end bearing, block-failure skin
+       friction, block-failure end bearing) for consistency. The block-failure function
+       (`_block_failure_capacity`) didn't even have a `warnings` list before this -- added
+       one, and surfaced its contents into `run_pile_group_analysis`'s top-level `warnings`
+       too (previously would only have been visible by drilling into `block_failure.
+       warnings`, if it had existed at all).
+     - **Verification:** `check_common_input_ranges()` tested standalone across 7 cases
+       (realistic inputs/no warnings, extreme phi+FOS/2 warnings, an out-of-range percentage
+       field, retaining-wall's exact-name fields, unrecognized fields silently skipped,
+       None/str/bool/dict/list values never crashing, and a field with "_pct" in the middle
+       rather than the end correctly NOT matched) -- all passed. `build_code_reference()`'s
+       DB-matching logic simulated with `sqlite3` across 4 cases (indexed + designation match,
+       an uploaded-but-still-"pending" document correctly NOT counted as verified, a
+       never-uploaded code correctly not matched, filename-only matching when
+       `code_designation` is blank) -- all passed. `_finalize_result()`'s merge logic
+       integration-tested against a realistic bearing-capacity-shaped result dict -- confirmed
+       every original key survives byte-for-byte unchanged and warnings merge (not overwrite)
+       correctly. Ran REAL numbers (not mocked) through `bearing_capacity_is6403_shear` and
+       `settlement_sbc_is8009_noncohesive` directly (both are pure-math, no DB needed) --
+       sane positive results, correct IS-code-cited formula strings, and confirmed the N=3
+       SPT-correction boundary still correctly raises. Ran `run_pile_capacity` and
+       `run_pile_group_analysis` against a realistic mocked clay-over-sand borehole (using
+       `types.SimpleNamespace` in place of the SQLAlchemy model, same technique as the
+       existing sandbox-testing convention documented at the end of this changelog) -- this
+       is the exact scenario that failed before the fix; confirmed it now computes
+       successfully with positive, sane, compression > uplift capacities and the expected
+       "no friction angle data" warnings, confirmed the hard-error safety net still correctly
+       triggers when genuinely no strength data OR no density exists anywhere, and confirmed
+       `retaining_wall_calculator.py` produces correct PASS statuses for a reasonable wall AND
+       correct FAIL statuses for a deliberately under-designed one (thin base, steep
+       backfill, low friction coefficient). `python3 -m py_compile` clean across the entire
+       backend tree throughout.
+     - **Not done / still open:** the range-check tables in `calc_validation.py` are
+       necessarily partial -- fields this doesn't recognize by name are silently unchecked
+       rather than guessed, which is deliberate (a wrong guessed range would be worse than no
+       check) but means genuinely unusual field names in a future calculator won't get this
+       automatically without adding them to the table. `CALCULATOR_CODE_REFERENCE` is
+       hand-maintained -- a new calculator added later needs an entry added here too, or it'll
+       correctly (but unhelpfully) report "no code reference applies". The pile_calculator.py
+       fix changes behaviour for an input combination that previously hard-failed -- Raahi
+       should specifically re-run any pile calculation on a real project borehole that has
+       cohesion-only or N-value-only layers (i.e. most real boreholes) to confirm the new
+       (lower, since a defaulted phi=0 or cohesion=0 is conservative) capacity numbers still
+       look sensible against hand checks/the original reference workbook. No live end-to-end
+       test through the actual FastAPI/React app was possible from this sandbox (no network,
+       no `fastapi`/`sqlalchemy`/`node_modules` installed here) -- all verification above is
+       via direct Python execution of the calculation functions and standalone logic tests;
+       the calculators wired into the real app should be spot-checked on Raahi's live deploy.
+
 ---
 
 ## How to give Raahi an update (workflow reminder for whoever's helping)

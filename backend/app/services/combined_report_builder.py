@@ -66,6 +66,7 @@ _SKIP_RESULT_KEYS = {
     "borehole_id", "cap_load_distribution", "settlement", "block_failure",
     "single_pile", "group_efficiency", "group_capacity_efficiency_method",
     "group_capacity_block_method",
+    "input_values",  # Step 9 (23 Aug 2026) -- the enveloped echo of raw inputs; already shown via the separate "Inputs:" table above (built from CalculationLog.inputs_json), so listing it again here would just duplicate that table.
 }
 _SKIP_INPUT_KEYS = {"borehole_id", "overrides", "widths_m", "depths_m"}
 

@@ -14,8 +14,41 @@ from app.services.rock_socket_pile import run_rock_socket_pile
 from app.services.calculators import _founding_layer, _resolve_field
 from app.services.combined_report_builder import _headline as _history_headline, CALC_TYPE_TITLES
 from app.services import configurations as config_service
+from app.services.calc_validation import check_common_input_ranges
+from app.services.code_reference import build_code_reference
 
 router = APIRouter(prefix="/api/calculators", tags=["calculators"])
+
+
+def _finalize_result(calculator_type: str, inputs: dict, result: dict) -> dict:
+    """
+    Step 9 (23 Aug 2026, "Strengthen the Geotechnical Calculation Engine and
+    Validation framework") -- adds the common fields every calculation
+    result should carry (input echo, common-sense range warnings, and a
+    verified/not-verified IS-IRC code reference from the Step 8 Knowledge
+    Base) WITHOUT touching any existing key. Every original field a
+    calculator already returns -- formula, steps, assumptions, warnings,
+    pass/fail statuses, etc. -- passes through completely unchanged; this is
+    applied here at the router layer only, so no calculator's own internal
+    logic (calculators.py / pile_calculator.py / retaining_wall_calculator.py
+    / rock_bearing_capacity.py / rock_socket_pile.py / ground_improvement.py)
+    needed to change at all.
+
+    `warnings` is the one exception to "untouched": this calculator's own
+    warnings (if any) are combined with the new range-check warnings into a
+    single list, rather than one silently overwriting the other.
+    """
+    range_warnings = check_common_input_ranges(inputs)
+    code_ref = build_code_reference(calculator_type, inputs)
+    combined_warnings = list(result.get("warnings") or []) + range_warnings
+
+    return {
+        "calculator_type": calculator_type,
+        "input_values": inputs,
+        "code_reference": code_ref,
+        **result,
+        "warnings": combined_warnings,
+    }
 
 
 @router.get("/history")
@@ -190,17 +223,21 @@ def run_calculator(req: CalculatorRequest, db: Session = Depends(get_db)):
         # pattern already used by the dedicated /liquefaction endpoint below.
         raise HTTPException(422, f"Invalid inputs for {req.calculator_type}: {e}")
 
+    finalized = _finalize_result(req.calculator_type, inputs, result)
+
     log = CalculationLog(
         calculator_type=req.calculator_type,
         inputs_json=json.dumps(inputs),  # merged inputs (any Step 6 configuration overrides already
         # applied) -- so inputs_json alone is enough to reproduce this exact result later, even if
         # the configuration is archived or a new version is created afterward.
-        result_json=json.dumps(result),
+        result_json=json.dumps(finalized),  # Step 9: the ENVELOPED result (code reference + range
+        # warnings included), not just the bare calculation -- so the saved trace shows exactly what
+        # was verified/flagged at the time, even if the Knowledge Base changes later.
     )
     db.add(log)
     db.commit()
 
-    return result
+    return finalized
 
 
 
@@ -514,16 +551,17 @@ def run_liquefaction(req: LiquefactionRequest, db: Session = Depends(get_db)):
     except ValueError as e:
         raise HTTPException(422, str(e))
 
+    finalized = _finalize_result("liquefaction_analysis", req.model_dump(), result)
     log = CalculationLog(
         calculator_type="liquefaction_analysis",
         inputs_json=json.dumps(req.model_dump()),
-        result_json=json.dumps(result),
+        result_json=json.dumps(finalized),
     )
     db.add(log)
     db.commit()
 
-    result["borehole_id"] = profile.borehole_id
-    return result
+    finalized["borehole_id"] = profile.borehole_id
+    return finalized
 
 
 @router.post("/pile")
@@ -552,16 +590,17 @@ def run_pile(req: PileCapacityRequest, db: Session = Depends(get_db)):
     except ValueError as e:
         raise HTTPException(422, str(e))
 
+    finalized = _finalize_result("pile_capacity", req.model_dump(), result)
     log = CalculationLog(
         calculator_type="pile_capacity",
         inputs_json=json.dumps(req.model_dump()),
-        result_json=json.dumps(result),
+        result_json=json.dumps(finalized),
     )
     db.add(log)
     db.commit()
 
-    result["borehole_id"] = profile.borehole_id
-    return result
+    finalized["borehole_id"] = profile.borehole_id
+    return finalized
 
 
 @router.post("/pile-group")
@@ -603,16 +642,17 @@ def run_pile_group(req: PileGroupRequest, db: Session = Depends(get_db)):
     except ValueError as e:
         raise HTTPException(422, str(e))
 
+    finalized = _finalize_result("pile_group_analysis", req.model_dump(), result)
     log = CalculationLog(
         calculator_type="pile_group_analysis",
         inputs_json=json.dumps(req.model_dump()),
-        result_json=json.dumps(result),
+        result_json=json.dumps(finalized),
     )
     db.add(log)
     db.commit()
 
-    result["borehole_id"] = profile.borehole_id
-    return result
+    finalized["borehole_id"] = profile.borehole_id
+    return finalized
 
 
 @router.post("/lateral")
@@ -658,17 +698,18 @@ def run_lateral(req: LateralCapacityRequest, db: Session = Depends(get_db)):
     except ValueError as e:
         raise HTTPException(422, str(e))
 
+    finalized = _finalize_result("lateral_capacity", req.model_dump(), result)
     log = CalculationLog(
         calculator_type="lateral_capacity",
         inputs_json=json.dumps(req.model_dump()),
-        result_json=json.dumps(result),
+        result_json=json.dumps(finalized),
     )
     db.add(log)
     db.commit()
 
-    result["borehole_id"] = profile.borehole_id
-    result["founding_layer"] = f"{founding.from_m}-{founding.to_m}m" + (f" ({founding.classification})" if founding.classification else "")
-    return result
+    finalized["borehole_id"] = profile.borehole_id
+    finalized["founding_layer"] = f"{founding.from_m}-{founding.to_m}m" + (f" ({founding.classification})" if founding.classification else "")
+    return finalized
 
 
 @router.post("/retaining-wall")
@@ -683,15 +724,16 @@ def run_retaining_wall(req: RetainingWallRequest, db: Session = Depends(get_db))
     except (ValueError, ZeroDivisionError) as e:
         raise HTTPException(422, str(e))
 
+    finalized = _finalize_result("retaining_wall_stability", req.model_dump(), result)
     log = CalculationLog(
         calculator_type="retaining_wall_stability",
         inputs_json=json.dumps(req.model_dump()),
-        result_json=json.dumps(result),
+        result_json=json.dumps(finalized),
     )
     db.add(log)
     db.commit()
 
-    return result
+    return finalized
 
 
 @router.post("/rock-sbc")
@@ -705,15 +747,16 @@ def run_rock_sbc(req: RockBearingCapacityRequest, db: Session = Depends(get_db))
     except (ValueError, ZeroDivisionError) as e:
         raise HTTPException(422, str(e))
 
+    finalized = _finalize_result("rock_bearing_capacity", req.model_dump(), result)
     log = CalculationLog(
         calculator_type="rock_bearing_capacity",
         inputs_json=json.dumps(req.model_dump()),
-        result_json=json.dumps(result),
+        result_json=json.dumps(finalized),
     )
     db.add(log)
     db.commit()
 
-    return result
+    return finalized
 
 
 @router.post("/ground-improvement")
@@ -726,15 +769,16 @@ def run_ground_improvement_endpoint(req: GroundImprovementRequest, db: Session =
     except (ValueError, ZeroDivisionError) as e:
         raise HTTPException(422, str(e))
 
+    finalized = _finalize_result("ground_improvement", req.model_dump(), result)
     log = CalculationLog(
         calculator_type="ground_improvement",
         inputs_json=json.dumps(req.model_dump()),
-        result_json=json.dumps(result),
+        result_json=json.dumps(finalized),
     )
     db.add(log)
     db.commit()
 
-    return result
+    return finalized
 
 
 @router.post("/rock-socket-pile")
@@ -750,15 +794,16 @@ def run_rock_socket_pile_endpoint(req: RockSocketPileRequest, db: Session = Depe
     except (ValueError, ZeroDivisionError) as e:
         raise HTTPException(422, str(e))
 
+    finalized = _finalize_result("rock_socket_pile", req.model_dump(), result)
     log = CalculationLog(
         calculator_type="rock_socket_pile",
         inputs_json=json.dumps(req.model_dump()),
-        result_json=json.dumps(result),
+        result_json=json.dumps(finalized),
     )
     db.add(log)
     db.commit()
 
-    return result
+    return finalized
 
 
 @router.post("/pile/parse-command")

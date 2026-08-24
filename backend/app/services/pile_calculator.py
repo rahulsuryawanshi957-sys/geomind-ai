@@ -232,11 +232,40 @@ def run_pile_capacity(
         phi, phi_note = _resolve(layers, founding, "friction_angle_deg", overrides)
         gamma_bulk, g_note = _resolve(layers, founding, "bulk_density_t_m3", overrides)
         n_value, n_note = _resolve(layers, founding, "n_value", overrides)
-        if cohesion is None or phi is None or gamma_bulk is None:
+        # BUG FIX (Step 9, 23 Aug 2026 -- PROJECT_STATUS.md #111): this used to
+        # require BOTH cohesion AND phi to be resolvable for every segment, but
+        # real lab data routinely records only ONE of the two per soil type --
+        # a clay layer reports cohesion_t_m2 and leaves friction_angle_deg
+        # blank, a sand layer reports n_value and leaves cohesion_t_m2 blank.
+        # That made this raise on entirely normal borehole data unless the
+        # person manually typed BOTH values as overrides. The alpha functions
+        # just below (_alpha_is2911/_alpha_irc78) already tolerate a missing
+        # cohesion/n_value gracefully (c=0 -> alpha=1.0; n_value=None ->
+        # mid-band 0.4), and tan(0)=0 makes a missing phi's friction term
+        # correctly vanish -- so treating a genuinely-missing one as 0 (with a
+        # clear warning, not a silent change) is both safe and consistent with
+        # how the rest of this function already handles the SAME "not
+        # recorded for this soil type" situation. Density has no safe
+        # default (it drives effective overburden stress everywhere below),
+        # so it's still a hard requirement; likewise if NEITHER cohesion NOR
+        # phi is available anywhere for this segment, that's still a real
+        # data gap, not a soil-type default, and still raises.
+        if gamma_bulk is None:
             raise ValueError(
-                f"No cohesion/phi/density available for the {top:.2f}-{bottom:.2f}m segment in this "
-                f"borehole -- add it as a manual override to run this calculation."
+                f"No unit weight (density) data available for the {top:.2f}-{bottom:.2f}m segment in "
+                f"this borehole -- add it as a manual override to run this calculation."
             )
+        if cohesion is None and phi is None:
+            raise ValueError(
+                f"Neither cohesion nor friction angle data is available for the {top:.2f}-{bottom:.2f}m "
+                f"segment in this borehole -- add at least one as a manual override to run this calculation."
+            )
+        if cohesion is None:
+            cohesion, c_note = 0.0, "not recorded for this soil type -- treated as 0 (no cohesion contribution)"
+            warnings.append(f"{top:.2f}-{bottom:.2f}m: no cohesion data -- skin friction here uses friction angle only.")
+        if phi is None:
+            phi, phi_note = 0.0, "not recorded for this soil type -- treated as 0 (no frictional contribution)"
+            warnings.append(f"{top:.2f}-{bottom:.2f}m: no friction angle data -- skin friction here uses cohesion (adhesion) only.")
         for field, note in (("cohesion_t_m2", c_note), ("friction_angle_deg", phi_note),
                              ("bulk_density_t_m3", g_note)):
             if "this layer" not in note:
@@ -304,8 +333,23 @@ def run_pile_capacity(
         c, c_note = _resolve(layers, founding, "cohesion_t_m2", overrides)
         phi, phi_note = _resolve(layers, founding, "friction_angle_deg", overrides)
         gamma_bulk, g_note = _resolve(layers, founding, "bulk_density_t_m3", overrides)
-        if c is None or phi is None or gamma_bulk is None:
+        # BUG FIX (Step 9, 23 Aug 2026 -- PROJECT_STATUS.md #111): same issue as
+        # the skin-friction loop above -- this used to skip a candidate depth
+        # entirely whenever EITHER cohesion or phi was missing, even though a
+        # real clay-only or sand-only layer normally has just one of the two.
+        # phi=0 is the standard Terzaghi end-bearing case for a purely
+        # cohesive soil (Nq=1, N-gamma=0); cohesion=0 is the standard case for
+        # a purely frictional soil -- both are physically valid, not missing
+        # data. Density still has no safe default, so a candidate with no
+        # resolvable density is still skipped as before.
+        if gamma_bulk is None:
             continue
+        if c is None and phi is None:
+            continue
+        if c is None:
+            c, c_note = 0.0, "not recorded for this soil type -- treated as 0 (no cohesion contribution)"
+        if phi is None:
+            phi, phi_note = 0.0, "not recorded for this soil type -- treated as 0 (no frictional contribution)"
         gamma_eff = gamma_bulk - 1.0 if water_table_depth_m is not None and d >= water_table_depth_m else gamma_bulk
         gamma_eff = max(gamma_eff, 0.1)
         Nc, Nq, Ny = _nc_nq_ny(phi)
@@ -454,6 +498,7 @@ def _block_failure_capacity(
     layer_report = []
     total_qs = 0.0
     estimated_fields = []
+    warnings = []  # Step 9 (23 Aug 2026) -- was missing entirely; needed so the cohesion/phi soil-type-default notices below have somewhere to go
 
     for top, bottom in zip(boundaries[:-1], boundaries[1:]):
         mid = (top + bottom) / 2
@@ -465,11 +510,26 @@ def _block_failure_capacity(
         phi, phi_note = _resolve(layers, founding, "friction_angle_deg", overrides)
         gamma_bulk, g_note = _resolve(layers, founding, "bulk_density_t_m3", overrides)
         n_value, n_note = _resolve(layers, founding, "n_value", overrides)
-        if cohesion is None or phi is None or gamma_bulk is None:
+        # BUG FIX (Step 9, 23 Aug 2026 -- PROJECT_STATUS.md #111): same fix as
+        # the single-pile skin-friction loop above -- see that comment for the
+        # full reasoning (missing cohesion/phi defaults to 0, a physically
+        # valid soil-type case, with a clear warning; density still required).
+        if gamma_bulk is None:
             raise ValueError(
-                f"No cohesion/phi/density available for the {top:.2f}-{bottom:.2f}m segment (block failure) -- "
-                f"add a manual override to run this calculation."
+                f"No unit weight (density) data available for the {top:.2f}-{bottom:.2f}m segment "
+                f"(block failure) in this borehole -- add it as a manual override to run this calculation."
             )
+        if cohesion is None and phi is None:
+            raise ValueError(
+                f"Neither cohesion nor friction angle data is available for the {top:.2f}-{bottom:.2f}m "
+                f"segment (block failure) -- add at least one as a manual override to run this calculation."
+            )
+        if cohesion is None:
+            cohesion, c_note = 0.0, "not recorded for this soil type -- treated as 0 (no cohesion contribution)"
+            warnings.append(f"{top:.2f}-{bottom:.2f}m (block): no cohesion data -- skin friction here uses friction angle only.")
+        if phi is None:
+            phi, phi_note = 0.0, "not recorded for this soil type -- treated as 0 (no frictional contribution)"
+            warnings.append(f"{top:.2f}-{bottom:.2f}m (block): no friction angle data -- skin friction here uses cohesion (adhesion) only.")
         for field, note in (("cohesion_t_m2", c_note), ("friction_angle_deg", phi_note), ("bulk_density_t_m3", g_note)):
             if "this layer" not in note:
                 estimated_fields.append(f"{field} for {top:.2f}-{bottom:.2f}m (block): {note}")
@@ -531,8 +591,18 @@ def _block_failure_capacity(
         c, c_note = _resolve(layers, founding, "cohesion_t_m2", overrides)
         phi, phi_note = _resolve(layers, founding, "friction_angle_deg", overrides)
         gamma_bulk, g_note = _resolve(layers, founding, "bulk_density_t_m3", overrides)
-        if c is None or phi is None or gamma_bulk is None:
+        # BUG FIX (Step 9, 23 Aug 2026 -- PROJECT_STATUS.md #111): same fix as
+        # the single-pile end-bearing loop above -- see that comment for the
+        # reasoning (phi=0 / cohesion=0 are physically valid soil-type
+        # defaults, not missing data; density still has no safe default).
+        if gamma_bulk is None:
             continue
+        if c is None and phi is None:
+            continue
+        if c is None:
+            c, c_note = 0.0, "not recorded for this soil type -- treated as 0 (no cohesion contribution)"
+        if phi is None:
+            phi, phi_note = 0.0, "not recorded for this soil type -- treated as 0 (no frictional contribution)"
         gamma_eff = gamma_bulk - 1.0 if water_table_depth_m is not None and d >= water_table_depth_m else gamma_bulk
         gamma_eff = max(gamma_eff, 0.1)
         Nc, Nq, Ny = _nc_nq_ny(phi)
@@ -567,6 +637,7 @@ def _block_failure_capacity(
         "ultimate_block_capacity_t": round(Qu_block, 2),
         "layer_report": layer_report,
         "estimated_fields": estimated_fields,
+        "warnings": warnings,  # Step 9 (23 Aug 2026) -- wasn't returned at all before; now carries the cohesion/phi soil-type-default notices added above
         "formula": "Qu(block) = perimeter\u00d7\u03a3[(\u03b1\u00b7c + K\u00b7\u03c3'v\u00b7tan\u03c6)\u00b7thickness] + base_area\u00d7(c\u00b7Nc + \u03c3'v\u00b7Nq + 0.5\u00b7\u03b3\u00b7B\u00b7N\u03b3) "
                    "-- group treated as one large equivalent pier/pile",
     }
@@ -796,6 +867,10 @@ def run_pile_group_analysis(
         "Block failure's critical-depth cap reuses the single-pile xD rule with D replaced by the "
         "group's average plan dimension (Lg+Bg)/2, since a rectangular block has no single diameter.",
     ]
+    # Step 9 (23 Aug 2026): surface the block-failure segment's own warnings
+    # (e.g. a soil-type cohesion/phi default) at the top level too -- they'd
+    # otherwise only be visible by drilling into block_failure.warnings.
+    warnings += block.get("warnings", [])
 
     # ---------- Pile cap load distribution (rigid cap, elastic method) ----------
     positions = geom["positions"]
