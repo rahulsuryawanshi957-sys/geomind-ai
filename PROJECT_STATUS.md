@@ -5552,7 +5552,7 @@ scoped).
        via direct Python execution of the calculation functions and standalone logic tests;
        the calculators wired into the real app should be spot-checked on Raahi's live deploy.
 
-112. **AI Geotechnical Engineer layer -- Step 10, 24 Aug 2026.** New conversational entry
+112. **AI Geotechnical Engineer layer -- Step 10, 24 Aug 2026, commit `4ca0491`.** New conversational entry
      point that ties together every prior step (Projects, Borehole/Lab Data, Step 6 Soil &
      Rock Interpretation, Step 8 Code Knowledge Base, Step 9 Calculation Engine +
      Validation) instead of building anything new underneath them. Inspected all four
