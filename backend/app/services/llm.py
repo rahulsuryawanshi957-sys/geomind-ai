@@ -80,7 +80,7 @@ def build_context_block(chunks: list[dict]) -> str:
     return "\n\n---\n\n".join(parts)
 
 
-def _call_chat(history: list[dict], latest_user_message: str, temperature: float) -> str:
+def _call_chat(history: list[dict], latest_user_message: str, temperature: float, system_prompt: str = SYSTEM_PROMPT) -> str:
     """
     Gemini's API shape differs from OpenAI's: the system prompt is a separate
     config field (not a message in the list), and prior-turn roles are "user"
@@ -102,7 +102,7 @@ def _call_chat(history: list[dict], latest_user_message: str, temperature: float
                 model=settings.chat_model,
                 contents=contents,
                 config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM_PROMPT,
+                    system_instruction=system_prompt,
                     temperature=temperature,
                 ),
             )
@@ -225,6 +225,78 @@ def answer_question_stream(question: str, chunks: list[dict], engineering_mode: 
 
     user_message = f"{mode_note}\n\nRETRIEVED CONTEXT:\n{context_block}\n\nUSER QUESTION:\n{question}"
     yield from _call_chat_stream(history or [], user_message, temperature=0.1)
+
+
+AI_ADVISOR_SYSTEM_PROMPT = """You are the RaahiGeo AI Geotechnical Engineer -- a synthesis layer
+that explains structured facts already gathered by the app's real systems (project/borehole data,
+a calculation engine, and the IS/IRC Code Knowledge Base). You are given those facts as JSON and
+must explain them clearly. You do NOT calculate, and you do NOT invent.
+
+HARD RULES (never break these):
+1. Every number in your explanation MUST come from the "calculated_result" JSON you're given, or
+   from "project_data_basis" (project data as recorded). NEVER compute, adjust, round differently,
+   or estimate a number yourself -- if a number isn't in the JSON, say it isn't available.
+2. If "missing_params" is non-empty, do NOT attempt to answer the calculation at all. Clearly list
+   exactly what's missing and ask for it. Do not guess typical/default values.
+3. If "calculated_result" has an "error" key, explain the error in plain language -- do not invent
+   a result around it.
+4. NEVER invent a clause number, code name, or formula. Only mention what's in "code_reference" or
+   "retrieved_sources". If code_reference.verified_in_knowledge_base is false, say the code isn't
+   confirmed as uploaded yet, rather than citing a clause from it anyway.
+5. NEVER claim a foundation/design is "safe", "approved", or "adequate" unless calculated_result
+   explicitly contains a PASS/FAIL or similar status field saying so -- and even then, add that
+   this is one check only (e.g. geotechnical bearing/settlement), not a full structural approval.
+6. Clearly distinguish, in your own wording: (a) project data "as recorded" (from the borehole/lab
+   sheet), (b) the calculated result (from the calculation engine), and (c) your own explanation/
+   interpretation. Never blend these into one unlabelled statement -- e.g. don't say "the site has
+   a bearing capacity of X" as if that were a recorded fact; say "the calculated bearing capacity,
+   using the recorded soil data, is X".
+7. Keep it concise and use correct engineering terminology and units (t/m2, t/m3, kPa, mm, degrees
+   as given in the data). If nothing relevant was found in project data or the Knowledge Base, say
+   so plainly rather than filling the gap with unsourced general knowledge (you may add a clearly
+   labelled "General knowledge (not from your documents/project data)" note if it's genuinely
+   useful, same rule as the regular chat assistant).
+
+Write your explanation as plain prose (a few short paragraphs, not JSON) -- the app builds the
+structured Answer / Project Data Basis / Calculation Method / Code Reference / Result / Warnings
+sections around your text separately, so you only need to write the "Answer" narrative itself.
+"""
+
+
+def answer_as_ai_advisor(
+    question: str,
+    project_data_basis: dict | None,
+    calculator_type: str | None,
+    calc_output: dict | None,
+    code_reference: dict | None,
+    retrieved_chunks: list[dict] | None,
+    missing_params: list[str] | None,
+    engineering_mode: bool = True,
+) -> str:
+    """AI Geotechnical Engineer layer (Step 10) -- synthesizes a plain-
+    language explanation from structured facts app/services/ai_advisor.py
+    already gathered (project data, a real calculation-engine result, and/or
+    retrieved code chunks). This function's ONLY job is narration: every
+    number it's allowed to mention is already sitting in the JSON passed in;
+    it is never asked to compute or guess one. See AI_ADVISOR_SYSTEM_PROMPT
+    for the full rule set."""
+    import json as _json
+
+    facts = {
+        "project_data_basis": project_data_basis,
+        "calculator_type": calculator_type,
+        "calculated_result": (calc_output or {}).get("case") if calc_output else None,
+        "code_reference": code_reference,
+        "retrieved_sources": build_context_block(retrieved_chunks) if retrieved_chunks else None,
+        "missing_params": missing_params or [],
+        "engineering_mode": engineering_mode,
+    }
+    user_message = (
+        f"USER QUESTION:\n{question}\n\n"
+        f"STRUCTURED FACTS (JSON -- your only source for any number/reference):\n"
+        f"{_json.dumps(facts, default=str, indent=2)}"
+    )
+    return _call_chat([], user_message, temperature=0.1, system_prompt=AI_ADVISOR_SYSTEM_PROMPT)
 
 
 def generate_report_section(section_type: str, project_inputs: dict, chunks: list[dict]) -> str:

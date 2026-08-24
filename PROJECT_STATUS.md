@@ -282,6 +282,18 @@ reading the same data — one looks at the ground, the other sizes a foundation.
 
 **Dashboard** — quick actions + stats for every real feature above.
 
+**AI Geotechnical Engineer layer** (`POST /api/ai-advisor/ask`, backend only so far --
+built 24 Aug 2026, changelog #112) — a conversational entry point that ties together
+Projects/Borehole data, the Soil & Rock Interpretation engine, the IS/IRC Code Knowledge
+Base, and the Calculation Engine: detects (deterministically, not via the LLM) whether a
+question needs a real numeric calculation, runs the actual existing engine when it does
+(never estimates a number itself), asks for missing inputs instead of guessing them, and
+returns a structured Answer / Project Data Basis / Calculation Method / Code Reference /
+Result / Warnings response. Currently auto-triggers 3 of the 9 calculators (bearing
+capacity, pile capacity, liquefaction) from plain-language questions; the rest still work
+fine via project-data + code-reference answers, just without an automatic numeric run yet.
+No frontend page for it yet — see changelog #112 for the full architecture and honest gaps.
+
 ## Known limitations / honest gaps
 
 - ~~Batch engine's width × depth grid is a cross-product only~~ -- **resolved 15 Aug
@@ -5539,6 +5551,127 @@ scoped).
        no `fastapi`/`sqlalchemy`/`node_modules` installed here) -- all verification above is
        via direct Python execution of the calculation functions and standalone logic tests;
        the calculators wired into the real app should be spot-checked on Raahi's live deploy.
+
+112. **AI Geotechnical Engineer layer -- Step 10, 24 Aug 2026.** New conversational entry
+     point that ties together every prior step (Projects, Borehole/Lab Data, Step 6 Soil &
+     Rock Interpretation, Step 8 Code Knowledge Base, Step 9 Calculation Engine +
+     Validation) instead of building anything new underneath them. Inspected all four
+     before writing anything: `app/routers/chat.py`/`app/services/llm.py` (existing RAG chat
+     -- `_call_chat()` only took a fixed module-level `SYSTEM_PROMPT`, no way to swap it per
+     call), `app/rag/retrieval.py` (`retrieve()`, zero-DB-import-at-module-level
+     convention), `app/services/soil_rock_interpretation.py` (`interpret_borehole()`),
+     `app/services/code_reference.py` (`build_code_reference()`), and
+     `app/services/calculators.py`/`pile_calculator.py` (`run_batch_matrix`,
+     `run_pile_capacity`, `run_liquefaction_analysis`, plus `pile_calculator.py`'s existing
+     `parse_pile_command()` regex-based NL-to-params parser, reused as-is rather than
+     writing a second one).
+     - **New: `app/services/ai_advisor.py`.** Deterministic (regex/keyword, NOT LLM)
+       intent detection decides whether a question needs a calculator
+       (`bearing_capacity_is6403_shear` / `pile_capacity` / `liquefaction_analysis` --
+       small explicit registry; anything else, e.g. settlement alone, retaining wall, rock
+       SBC, ground improvement, rock-socket pile, well foundation, pile group, still gets a
+       full project-data + code-reference answer, just not an auto-run calculation, and the
+       response says so rather than pretending). A question naming a specific code
+       (`IS 6403`, `IRC 78`, "clause ...") is always treated as a Code Knowledge Base lookup
+       first, even if it also contains a calculator keyword like "bearing capacity" -- avoids
+       misrouting "What does IS 6403 say about the depth factor in bearing capacity?" into a
+       missing-data calculation prompt. Project/borehole context is resolved from an explicit
+       `project_id`/`borehole_id`, or a "BH-xx" code / project name mentioned in the question
+       text, or (if a resolved project has exactly one borehole) that borehole by default --
+       never guessed across multiple equally-plausible matches. When a calculation IS
+       triggered: required params are extracted deterministically (width/depth for bearing
+       capacity, `parse_pile_command()` reused for pile, magnitude/PGA/zone for
+       liquefaction); if a required param OR a matching borehole is missing, the calculation
+       engine is **never called at all** -- the response lists exactly what's missing and
+       asks for it, with no default/typical value substituted. If everything needed IS
+       present, the existing engine functions run completely unchanged (`run_batch_matrix`
+       for bearing capacity -- the same founding-layer auto-sourcing Batch Analysis and the
+       single SBC calculator already use; `run_pile_capacity`; `run_liquefaction_analysis`),
+       and `build_code_reference()` (Step 9) is called with the real calculator_type/inputs
+       for a verified/not-verified IS/IRC reference. A real engine error (e.g. a borehole
+       with literally no cohesion/phi/density anywhere) is surfaced as an explicit
+       `result.error`, never hidden behind an invented number. `assemble_response()` (pure
+       function, no DB) builds the final structured dict with the six sections the brief
+       asked for -- `answer` (AI interpretation), `project_data_basis` (project data, "as
+       recorded"), `calculation_method`, `code_reference`, `result` (calculation-engine
+       output only), `warnings_assumptions` -- kept as visibly separate labelled fields
+       rather than one blended prose answer, so project data / calculated results / AI
+       interpretation are never presented as if they were the same kind of fact.
+     - **New: `app/services/llm.py` -- `answer_as_ai_advisor()` + `AI_ADVISOR_SYSTEM_PROMPT`.**
+       This is the ONLY place an LLM call happens in the whole flow, and it's given the
+       already-computed structured facts (project data, calculation result, code reference,
+       retrieved chunks) as JSON and told explicitly: never compute/adjust/estimate a number
+       yourself, never invent a clause/code/formula, don't answer at all if `missing_params`
+       is non-empty, don't say a design is "safe/approved" unless a PASS/FAIL field says so,
+       and keep project data vs calculated result vs your own interpretation distinguishable
+       in the wording. Required a small, deliberate change to the EXISTING `_call_chat()` in
+       `llm.py`: it previously always read the module-level `SYSTEM_PROMPT` global with no
+       way to override it per call. Added a `system_prompt: str = SYSTEM_PROMPT` parameter
+       (same for `_call_chat_stream` left untouched -- streaming isn't used by the advisor)
+       instead of the first approach tried (temporarily monkeypatching the global and
+       restoring it after the call), which was rejected mid-build as genuinely unsafe under
+       FastAPI's concurrent requests -- two simultaneous `/api/chat` and `/api/ai-advisor/ask`
+       calls could have raced and one request's answer could've come out narrated by the
+       other's system prompt. The regular `/api/chat` endpoint's behaviour is completely
+       unchanged (still defaults to the same `SYSTEM_PROMPT` it always used).
+     - **New: `app/routers/ai_advisor.py` -- `POST /api/ai-advisor/ask`.** Thin router;
+       request/response bookkeeping only. Reuses the EXACT same `Conversation`/`Message`
+       history table `/api/chat` already writes to (no new history table) -- an AI Advisor
+       exchange shows up in History alongside regular chat, tagged via the structured
+       response riding along in `Message.citations_json` (as
+       `{"ai_advisor_structured_response": {...}}`) so a past exchange can be fully
+       reconstructed later, not just its prose answer. `AIAdvisorRequest` schema added to
+       `app/schemas.py` (`question`, optional `project_id`/`borehole_id`/`conversation_id`,
+       `engineering_mode`). Registered in `main.py` alongside the other 10 routers.
+     - **Verification (sandbox, DB-free -- see file header of
+       `backend/tests/test_ai_advisor.py` for why):** `app/services/ai_advisor.py` and
+       `app/services/pile_calculator.py`/`calculators.py` have zero top-level DB imports
+       (same convention as the rest of the calculation engine), so the intent-detection,
+       parameter-extraction, calculator-invocation, and response-assembly logic is directly
+       unit-testable with `types.SimpleNamespace` mock boreholes/layers -- exactly like every
+       prior step's tests. All 5 requested scenarios covered, plus 3 extra: (1) general
+       question -> no calculator/project data, RAG-only path confirmed; (2) existing
+       Project/Borehole question -> `borehole_data_basis()` correctly reuses Step 6's
+       `interpret_borehole()` output, no calculation triggered; (3) numerical calculation,
+       bearing capacity -- real `run_batch_matrix` run against a mocked 2-layer clay-over-
+       sand borehole, `recommended_sbc` computed correctly, founding layer correctly
+       resolved from the given depth; (3b) same for pile capacity via
+       `run_pile_capacity`/`parse_pile_command` reuse -- confirmed the "pile" keyword
+       matching needed a fix during testing (see below); (4) code-reference question ("What
+       does IS 6403 say about the depth factor...") correctly routed to the Code Knowledge
+       Base path even though it also contains "bearing capacity", via the
+       `is_code_lookup_question()` check running first; (5a) missing calculation params
+       (width/depth not given) -> engine NOT called, both missing fields correctly listed;
+       (5b) missing borehole/project context entirely (params given, no matching borehole)
+       -> engine NOT called, no soil properties invented; plus a calculation-engine-error
+       case (borehole with zero strength data anywhere) confirmed the resulting
+       `ValueError` surfaces as `result.error`, not a hidden/defaulted number. All 8 tests
+       pass (`python3 tests/test_ai_advisor.py`). `python3 -m py_compile` clean across the
+       entire backend tree. One real bug caught and fixed DURING this verification (not
+       after deploy): the initial pile-intent keyword list ("pile capacity", "pile design",
+       etc.) didn't match a naturally-phrased request like "Design a 600mm diameter pile,
+       length 12m..." -- fixed by allowing a calculator trigger to also be a tuple of words
+       that must ALL appear (e.g. `("pile", "diameter")`, `("design", "pile")`), with an
+       explicit "pile group" exclusion so that genuinely different, not-yet-wired-in
+       calculator doesn't get misrouted into single-pile capacity.
+     - **Not done / still open:** No live end-to-end test through the actual FastAPI/React
+       app or a real Gemini call was possible from this sandbox (no network, no
+       `fastapi`/`sqlalchemy`/`chromadb`/`google-genai` installed here) -- the DB-touching
+       orchestration (`build_ai_advisor_response()`, `_find_project_and_borehole()`'s real
+       DB lookups), the RAG `retrieve()` call, and the actual Gemini narration text all need
+       spot-checking on Raahi's live deploy, same honest gap as every calculation-engine
+       change before this one. Only 3 calculators are auto-triggered from a chat question so
+       far (bearing capacity, pile capacity, liquefaction) -- the registry
+       (`CALCULATOR_TRIGGERS`/`REQUIRED_PARAMS`/`PARAM_EXTRACTORS`/`CALCULATOR_RUNNERS` in
+       `ai_advisor.py`) is deliberately small and explicit rather than trying to cover all 9
+       calculators at once; extending it to settlement/retaining wall/rock SBC/ground
+       improvement/rock-socket pile/well foundation/pile group later is a matter of adding
+       one entry per dict, following the same pattern, not a redesign. No frontend UI page
+       was built for this endpoint in this pass -- `POST /api/ai-advisor/ask` exists and is
+       tested at the service layer, but Raahi would currently need to call it via
+       `/docs` or a future dedicated chat-style screen; wiring a frontend page (reusing the
+       existing Chat UI's message-list component, since the response now also always
+       includes a `answer.text` string) is a natural next step.
 
 ---
 

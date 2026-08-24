@@ -619,3 +619,20 @@ class RetainingWallRequest(BaseModel):
     sigma0_kpa: float | None = None
     C_alpha: float | None = None
     t_ratio: float | None = None
+
+
+# ---------------------------------------------------------------------------
+# AI Geotechnical Engineer layer -- Step 10 (24 Aug 2026)
+# ---------------------------------------------------------------------------
+class AIAdvisorRequest(BaseModel):
+    """`conversation_id` is optional and reuses the same Conversation/Message
+    history table Chat already uses, so an AI Advisor exchange shows up in
+    History alongside regular chat -- no new history table introduced.
+    `project_id` / `borehole_id` are optional explicit context (e.g. the
+    frontend already has a project/borehole open); if omitted, the question
+    text itself is checked for a "BH-xx" code or a project name."""
+    conversation_id: str | None = None
+    question: str
+    project_id: str | None = None
+    borehole_id: str | None = None
+    engineering_mode: bool = True
