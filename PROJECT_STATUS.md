@@ -5685,7 +5685,7 @@ scoped).
        existing Chat UI's message-list component, since the response now also always
        includes a `answer.text` string) is a natural next step.
 
-113. **Foundation Design Suite -- Step 11, 25 Aug 2026, commit `<fill after push>`.**
+113. **Foundation Design Suite -- Step 11, 25 Aug 2026, commit `8e47ec8`.**
      Unified "pick a Project/Borehole, pick a foundation type, get a full design trace"
      layer over 7 already-existing, already-audited engines. Audited first, per the brief:
      confirmed `run_batch_matrix` (bearing capacity+settlement), `run_pile_capacity`,
