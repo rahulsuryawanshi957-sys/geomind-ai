@@ -522,6 +522,32 @@ class RockSocketPileRequest(BaseModel):
     nc: float | None = None  # bearing capacity factor, default 9
 
 
+class SettlementMultilayerRequest(BaseModel):
+    """
+    Step 12 (23 Aug 2026) -- standalone single-case wrapper for
+    calculators.py's run_settlement_multilayer(), which existed since before
+    this step (used internally by the Batch/matrix engine, see
+    _run_one_batch_case) but had NO direct single-case endpoint of its own --
+    same "existing engine, missing endpoint" gap as Step 11 found for
+    well_foundation. Reads the borehole's own soil layers, same convention as
+    LiquefactionRequest above.
+    """
+    borehole_id: str
+    length_m: float
+    width_m: float
+    depth_m: float
+    allowable_settlement_mm: float
+    rigidity_factor: float = 1.0
+    influence_multiplier: float = 1.5
+    consolidation_type: str = "NCS"
+    include_elastic: bool = False
+    lambda_correction: float | None = None
+    elastic_modulus_t_m2: float | None = None
+    shape: str = "square"
+    settlement_method: str | None = None
+    overrides: dict = {}
+
+
 class RockBearingCapacityRequest(BaseModel):
     """
     Safe Bearing Capacity on ROCK -- IS 12070:1987. NOT borehole-aware (same as
@@ -650,6 +676,19 @@ class FoundationDesignRequest(BaseModel):
     (BatchAnalysisRequest/PileCapacityRequest/RetainingWallRequest/etc.)
     that this Suite calls into unchanged. See GET /api/foundation-design/modules
     for exactly which fields each module needs."""
+    module: str
+    inputs: dict = {}
+    project_id: str | None = None
+    borehole_id: str | None = None
+
+
+class AdvancedGeotechRequest(BaseModel):
+    """Step 12 (23 Aug 2026) -- same free-form-inputs pattern as
+    FoundationDesignRequest above, for the same reason: the 4 integrated
+    modules (liquefaction, settlement_consolidation, ground_improvement,
+    rock_engineering) each need a different input shape. See
+    GET /api/advanced-geotech/modules for exactly which fields each module
+    needs."""
     module: str
     inputs: dict = {}
     project_id: str | None = None

@@ -24,6 +24,7 @@ CALCULATOR_CODE_REFERENCE: dict[str, str | None] = {
     "bearing_capacity_is6403_shear": "IS 6403",
     "settlement_sbc_is8009_noncohesive": "IS 8009",
     "settlement_sbc_is8009_cohesive": "IS 8009",
+    "settlement_multilayer": "IS 8009",       # Step 12 -- run_settlement_multilayer, same per-sublayer IS:8009 formulas as the two single-layer functions above, just applied across real borehole sub-layers instead of one representative layer
     "immediate_settlement": None,             # general elastic theory
     "consolidation_settlement": None,         # Terzaghi consolidation theory
     "spt_correction": None,                   # composite of several published correlations, not one single code

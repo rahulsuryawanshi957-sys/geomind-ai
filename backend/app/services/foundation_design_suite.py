@@ -214,7 +214,14 @@ def soil_params_at_depth(layers: list, depth_m: float) -> dict:
 def rock_params_from_borehole(layers: list) -> dict | None:
     """First rock-type layer found (by presence of rock_type or rqd_pct),
     for rock socket pile auto-sourcing. Returns None if the borehole has no
-    rock layer recorded at all -- never fabricates one."""
+    rock layer recorded at all -- never fabricates one.
+
+    `rock_type` and `ucs_kg_cm2` keys added 23 Aug 2026 (Step 12) -- purely
+    additive (every key this returned before is unchanged), needed so
+    advanced_geotech_suite.py's rock-engineering module can reuse this SAME
+    rock-layer lookup (raw stored value, no unit conversion here -- that's
+    the caller's job, since different rock-SBC methods want different units)
+    rather than writing a second one."""
     rock_layers = [
         l for l in layers
         if getattr(l, "rock_type", None) is not None or getattr(l, "rqd_pct", None) is not None
@@ -228,6 +235,8 @@ def rock_params_from_borehole(layers: list) -> dict | None:
         "cr_percent": {"value": getattr(l, "core_recovery_pct", None), "source": f"{l.from_m}-{l.to_m}m (this layer)"},
         "rqd_percent": {"value": getattr(l, "rqd_pct", None), "source": f"{l.from_m}-{l.to_m}m (this layer)"},
         "qc_kgcm2": {"value": getattr(l, "ucs_kg_cm2", None), "source": f"{l.from_m}-{l.to_m}m (this layer, as recorded UCS)"},
+        "rock_type": {"value": getattr(l, "rock_type", None), "source": f"{l.from_m}-{l.to_m}m (this layer, as recorded)"},
+        "ucs_kg_cm2": {"value": getattr(l, "ucs_kg_cm2", None), "source": f"{l.from_m}-{l.to_m}m (this layer, as recorded, kg/cm2)"},
     }
 
 

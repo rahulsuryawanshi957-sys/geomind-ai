@@ -5778,6 +5778,101 @@ scoped).
        of this step per the brief's "do not rebuild working calculation formulas" /
        "integrate... where already supported" framing.
 
+114. **Advanced Geotechnical Analysis Suite -- Step 12, 23 Aug 2026.** Same "audit first,
+     integrate what exists, report honestly what doesn't" pattern as Step 11, applied to a
+     different set of modules: liquefaction, consolidation/settlement, slope stability,
+     seepage, ground improvement, rock engineering (incl. pressuremeter/plate-load-test).
+     - **Audit result:**
+       - Liquefaction -- already fully built, wired, Step 9-validated
+         (`/api/calculators/liquefaction`). Nothing to fix; included in this Suite's catalog.
+       - Consolidation/settlement -- `calculators.py::run_settlement_multilayer` already
+         existed (used internally by the Batch/matrix engine since before this step) but had
+         **no standalone single-case endpoint** -- same "existing engine, missing endpoint"
+         gap Step 11 found for `well_foundation`. Fixed: new `POST /api/calculators/settlement`
+         (own commit inside this change, mirrors `/liquefaction`'s structure exactly),
+         function itself untouched.
+       - Slope stability -- audited, **does not exist anywhere in this codebase**. No
+         Bishop/Janbu/Fellenius (or equivalent) factor-of-safety-on-a-slip-surface engine.
+         Building one is new calculation-engine work, not integration -- reported honestly
+         via `NOT_AVAILABLE_MODULES`, not faked or approximated with a borrowed formula.
+       - Seepage analysis -- audited, **does not exist anywhere in this codebase**. No
+         Darcy's-law / flow-net / exit-gradient / uplift-pressure engine. Same reasoning and
+         same honest `NOT_AVAILABLE_MODULES` treatment as slope stability.
+       - Ground improvement -- already fully built, wired, Step 9-validated. Confirmed NOT
+         borehole-aware by its own existing design (4 independent sub-tools, each a
+         self-contained set of design parameters) -- left that way, same precedent as Step
+         11's `retaining_wall`.
+       - Rock engineering (incl. pressuremeter/plate-load-test) -- already fully built,
+         wired, Step 9-validated. `rock_bearing_capacity.py`'s single entry function already
+         bundles FIVE methods (classification table, RMR, core-strength, Pressuremeter Cl
+         7.2, Plate Load Test Cl 8) and already reports the governing minimum SBC. So
+         "pressuremeter/plate-load/advanced test interpretation" from the brief was **not a
+         separate module to build** -- it was already inside this one.
+       - **Found and fixed during the audit (a stale label on working code, not a missing
+         module):** `routers/calculators.py`'s `PLANNED_CALCULATORS` list -- which the
+         generic `/api/calculators/run` endpoint uses to 501-reject anything on it as "not
+         implemented" -- still listed `"lateral_pile"` and `"plate_load_test"`, both of which
+         ARE already implemented (lateral capacity has had its own `/lateral` endpoint,
+         `calculator_type` `"lateral_capacity"`, since before this audit; plate load test is
+         one of rock_bearing_capacity's five bundled methods, reachable via `/rock-sbc`).
+         This meant `/api/calculators/available` was reporting working functionality as
+         still-planned. Removed both stale entries with a comment explaining where each one
+         actually lives.
+     - **New: `app/services/advanced_geotech_suite.py`.** `MODULE_REGISTRY` -- one entry per
+       integrated module (`liquefaction`, `settlement_consolidation`, `ground_improvement`,
+       `rock_engineering`), each naming exactly which existing function it reuses, whether
+       it's borehole-aware, and required/optional user inputs. `NOT_AVAILABLE_MODULES`
+       (`slope_stability`, `seepage_analysis`) with an honest reason each. `list_modules()`
+       for a landing-screen catalog. Per-module runner functions (thin passthroughs to the
+       real engines -- e.g. `_run_liquefaction` just calls
+       `calculators.run_liquefaction_analysis` with the borehole's layers, nothing
+       recalculated). `assemble_module_response()` builds the brief's own requested shape:
+       Input (user-provided + auto-sourced-from-borehole, separately) / Assumptions (which
+       engine, which borehole data) / Method / Calculation / Code Reference / Result /
+       Warnings -- same DB-free pure-function design as Steps 10/11 (`run_*` functions take
+       plain objects, the one DB-touching orchestrator does the lookups and calls into it).
+     - **Rock engineering auto-sourcing:** `rock_type` and `ucs_t_m2` (unit-converted from
+       the borehole's stored `ucs_kg_cm2`, `x10` conversion factor documented inline, not
+       buried in a formula) are auto-suggested from the borehole's first recorded rock layer
+       when one exists, **reusing Step 11's `rock_params_from_borehole()` unchanged** (two
+       additive keys added to its return dict -- every key it returned before is identical).
+       RMR, joint geometry, pressuremeter limit pressure, and plate-load field readings
+       remain manual -- these are field-test/design values never stored on a `SoilLayer`,
+       so they are never invented from something else.
+     - **Verification:** re-parsed the real `BH_Log_Converter_Master_fixed.xlsx` borehole
+       (20 real layers, real water table 6.0m) into a mock object and ran it through
+       `run_advanced_geotech_analysis()` exactly as the new endpoint does, for every
+       integrated module: liquefaction with a valid case (`status: calculated`, real
+       layer-by-layer CSR/CRR/FOS output) AND a missing-zone/pga case (short-circuits with a
+       clear combined message, engine never called); settlement/consolidation with a valid
+       case (`status: calculated`, 1.29 t/m² over 6 real sub-layers) AND three negative
+       cases -- missing `allowable_settlement_mm`, and no borehole selected at all (both
+       correctly short-circuit); ground improvement with valid stone-column inputs (manual,
+       no borehole) AND with nothing at all (engine's own "no section had enough inputs"
+       message surfaces as `calculation_error`, not a crash); rock engineering with a
+       documented synthetic rock layer (Basalt, RQD 68%, UCS 450 kg/cm2 -- **same honest
+       caveat as Step 6/7: neither real uploaded file has actual rock data**, so this one
+       module's real-data claim rests on a clearly-labelled synthetic case, not a live
+       project) confirming `rock_type`/`ucs_t_m2` auto-source correctly (450 kg/cm2 -> 4500
+       t/m2) AND a real soil-only borehole correctly producing an empty auto-source dict and
+       a clear "no method had enough inputs" error rather than silently guessing rock
+       properties from soil data. `python3 -m py_compile` clean across the entire backend
+       tree (including the `calculators.py`/`schemas.py`/`foundation_design_suite.py`
+       edits).
+     - **Not done / still open:** No live end-to-end test through the actual FastAPI/React
+       app was possible from this sandbox (no network, no `fastapi`/`sqlalchemy` installed
+       here) -- `run_advanced_geotech_analysis()`'s real DB project/borehole lookup needs
+       spot-checking on Raahi's live deploy, same honest gap as Steps 10/11. **No frontend UI
+       page was built in this pass either** -- both new endpoints
+       (`/api/advanced-geotech/modules`, `/api/advanced-geotech/run`) exist and are tested at
+       the service layer, reachable via `/docs` for now, same as Foundation Design Suite
+       (Step 11) -- these two Suites now share the exact same "backend integration done,
+       frontend page still pending" status, and a combined Suite-picker UI covering both
+       could reasonably be built together as one future step rather than two separate ones.
+       Slope stability and seepage analysis remain genuinely unbuilt -- not a Suite
+       limitation, a codebase gap; building either is new calculation-engine work, out of
+       scope for "do not rebuild working calculations" / "never invent missing formulas".
+
 ---
 
 ## How to give Raahi an update (workflow reminder for whoever's helping)

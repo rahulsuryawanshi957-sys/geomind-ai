@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from app.config import settings, logger
 from app.database import Base, engine, SessionLocal
-from app.routers import chat, documents, search, calculators, reports, clause_finder, history, lab_data, projects, ai_advisor, foundation_design, auth as auth_router
+from app.routers import chat, documents, search, calculators, reports, clause_finder, history, lab_data, projects, ai_advisor, foundation_design, advanced_geotech, auth as auth_router
 from app import auth as auth_service
 
 logger.info("Booting RaahiGeo backend...")
@@ -130,6 +130,7 @@ app.include_router(lab_data.router)
 app.include_router(projects.router)
 app.include_router(ai_advisor.router)
 app.include_router(foundation_design.router)
+app.include_router(advanced_geotech.router)
 
 
 @app.get("/api/health")

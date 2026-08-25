@@ -4,8 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import CalculationLog, BoreholeProfile, CalcConfiguration
-from app.schemas import CalculatorRequest, BatchRunRequest, BatchCasesRequest, LiquefactionRequest, PileCapacityRequest, PileCommandRequest, LateralCapacityRequest, RetainingWallRequest, RockBearingCapacityRequest, GroundImprovementRequest, RockSocketPileRequest, PileGroupRequest, CalcConfigurationCreateRequest
-from app.services.calculators import CALCULATOR_REGISTRY, run_batch_matrix, run_batch_cases, run_liquefaction_analysis, MAX_BATCH_CASES, BEARING_METHOD_REGISTRY, BEARING_METHOD_LABELS, DEFAULT_BEARING_METHOD, _validate_bearing_method, SETTLEMENT_METHOD_REGISTRY, SETTLEMENT_METHOD_LABELS, DEFAULT_SETTLEMENT_METHOD, _validate_settlement_method
+from app.schemas import CalculatorRequest, BatchRunRequest, BatchCasesRequest, LiquefactionRequest, PileCapacityRequest, PileCommandRequest, LateralCapacityRequest, RetainingWallRequest, RockBearingCapacityRequest, GroundImprovementRequest, RockSocketPileRequest, PileGroupRequest, CalcConfigurationCreateRequest, SettlementMultilayerRequest
+from app.services.calculators import CALCULATOR_REGISTRY, run_batch_matrix, run_batch_cases, run_liquefaction_analysis, run_settlement_multilayer, MAX_BATCH_CASES, BEARING_METHOD_REGISTRY, BEARING_METHOD_LABELS, DEFAULT_BEARING_METHOD, _validate_bearing_method, SETTLEMENT_METHOD_REGISTRY, SETTLEMENT_METHOD_LABELS, DEFAULT_SETTLEMENT_METHOD, _validate_settlement_method
 from app.services.pile_calculator import run_pile_capacity, parse_pile_command, run_lateral_capacity, run_pile_group_analysis
 from app.services.retaining_wall_calculator import run_retaining_wall_analysis
 from app.services.rock_bearing_capacity import run_rock_bearing_capacity
@@ -139,9 +139,17 @@ def delete_calculations_all(confirm: bool = False, calculator_type: str | None =
 # pile group analysis (group_efficiency + block failure + cap load distribution +
 # settlement) moved OUT of this list (14 Aug 2026) -- own dedicated /pile-group
 # endpoint below, same pattern as /pile and /lateral.
+# "lateral_pile" and "plate_load_test" REMOVED from this list (23 Aug 2026,
+# Step 12 audit) -- both were stale: lateral capacity has had its own
+# dedicated /lateral endpoint (calculator_type "lateral_capacity") since
+# before this audit, and plate load test is one of rock_bearing_capacity's
+# five bundled methods, reachable via /rock-sbc with
+# `plate_load_field_value_t_m2` -- neither was ever actually unimplemented,
+# this list just wasn't updated when each one shipped. See
+# app/services/advanced_geotech_suite.py's module docstring for the full
+# Step 12 audit.
 PLANNED_CALCULATORS = [
     "raft_foundation", "isolated_footing",
-    "lateral_pile", "plate_load_test",
     "safe_bearing_capacity", "modulus_subgrade_reaction",
 ]
 
@@ -554,6 +562,50 @@ def run_liquefaction(req: LiquefactionRequest, db: Session = Depends(get_db)):
     finalized = _finalize_result("liquefaction_analysis", req.model_dump(), result)
     log = CalculationLog(
         calculator_type="liquefaction_analysis",
+        inputs_json=json.dumps(req.model_dump()),
+        result_json=json.dumps(finalized),
+    )
+    db.add(log)
+    db.commit()
+
+    finalized["borehole_id"] = profile.borehole_id
+    return finalized
+
+
+# ---------------------------------------------------------------------------
+# Step 12 (23 Aug 2026) -- standalone single-case Consolidation/Settlement
+# endpoint. run_settlement_multilayer() itself is untouched, pre-existing
+# code (already used internally by /batch and /batch-cases via
+# _run_one_batch_case) -- this just gives it the same direct single-case
+# entry point every other calculator already has (mirrors /liquefaction
+# immediately above, and Step 11's well_foundation "existing engine, no
+# endpoint" pattern).
+# ---------------------------------------------------------------------------
+@router.post("/settlement")
+def run_settlement(req: SettlementMultilayerRequest, db: Session = Depends(get_db)):
+    profile = db.query(BoreholeProfile).filter(BoreholeProfile.id == req.borehole_id).first()
+    if not profile:
+        raise HTTPException(404, "Borehole profile not found.")
+    if not profile.layers:
+        raise HTTPException(422, "This borehole has no soil layers recorded.")
+
+    try:
+        result = run_settlement_multilayer(
+            layers=list(profile.layers),
+            length_m=req.length_m, width_m=req.width_m, depth_m=req.depth_m,
+            allowable_settlement_mm=req.allowable_settlement_mm,
+            rigidity_factor=req.rigidity_factor, influence_multiplier=req.influence_multiplier,
+            consolidation_type=req.consolidation_type, include_elastic=req.include_elastic,
+            lambda_correction=req.lambda_correction, elastic_modulus_t_m2=req.elastic_modulus_t_m2,
+            overrides=req.overrides, water_table_depth_m=profile.water_table_depth_m,
+            shape=req.shape, settlement_method=req.settlement_method,
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+    finalized = _finalize_result("settlement_multilayer", req.model_dump(), result)
+    log = CalculationLog(
+        calculator_type="settlement_multilayer",
         inputs_json=json.dumps(req.model_dump()),
         result_json=json.dumps(finalized),
     )
