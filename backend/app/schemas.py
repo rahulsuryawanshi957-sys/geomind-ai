@@ -636,3 +636,21 @@ class AIAdvisorRequest(BaseModel):
     project_id: str | None = None
     borehole_id: str | None = None
     engineering_mode: bool = True
+
+
+# ---------------------------------------------------------------------------
+# Foundation Design Suite -- Step 11 (25 Aug 2026)
+# ---------------------------------------------------------------------------
+class FoundationDesignRequest(BaseModel):
+    """`inputs` is intentionally a free-form dict, not a fixed per-module
+    schema -- the 7 integrated modules (shallow_foundation, pile_capacity,
+    pile_group, lateral_pile, rock_socket_pile, well_foundation,
+    retaining_wall) each need a different input shape, matching their
+    already-existing, already-typed request schemas
+    (BatchAnalysisRequest/PileCapacityRequest/RetainingWallRequest/etc.)
+    that this Suite calls into unchanged. See GET /api/foundation-design/modules
+    for exactly which fields each module needs."""
+    module: str
+    inputs: dict = {}
+    project_id: str | None = None
+    borehole_id: str | None = None

@@ -294,6 +294,18 @@ capacity, pile capacity, liquefaction) from plain-language questions; the rest s
 fine via project-data + code-reference answers, just without an automatic numeric run yet.
 No frontend page for it yet — see changelog #112 for the full architecture and honest gaps.
 
+**Foundation Design Suite** (`GET /api/foundation-design/modules`, `POST /api/foundation-design/run`,
+backend only so far -- built 25 Aug 2026, changelog #113) — a unified "pick a
+Project/Borehole, pick a foundation type, get a full design trace" layer over
+7 existing calculation engines (isolated footing bearing capacity+settlement,
+single pile, pile group, lateral pile, rock socket pile, well foundation,
+retaining wall). Auto-sources soil/rock parameters from the selected
+borehole where the underlying engine supports it (well foundation's router
+endpoint didn't even exist before this step -- added, formula untouched);
+retaining wall stays manual-input by the original calculator's own design
+(see changelog #113). Combined footing and raft foundation are honestly
+reported as not built yet rather than faked. No frontend page yet.
+
 ## Known limitations / honest gaps
 
 - ~~Batch engine's width × depth grid is a cross-product only~~ -- **resolved 15 Aug
@@ -5672,6 +5684,99 @@ scoped).
        `/docs` or a future dedicated chat-style screen; wiring a frontend page (reusing the
        existing Chat UI's message-list component, since the response now also always
        includes a `answer.text` string) is a natural next step.
+
+113. **Foundation Design Suite -- Step 11, 25 Aug 2026, commit `<fill after push>`.**
+     Unified "pick a Project/Borehole, pick a foundation type, get a full design trace"
+     layer over 7 already-existing, already-audited engines. Audited first, per the brief:
+     confirmed `run_batch_matrix` (bearing capacity+settlement), `run_pile_capacity`,
+     `run_pile_group_analysis`, `run_lateral_capacity`, `run_rock_socket_pile`,
+     `run_retaining_wall_analysis` are all real, callable functions with zero top-level
+     DB imports (same convention as Step 10's audit found) -- and found `well_foundation()`
+     (added 7 Aug 2026, IS 3955/IRC:78-VII) had **no router endpoint at all**, an
+     integration gap rather than a formula problem; wired one in, function itself untouched.
+     Also confirmed no combined-footing or raft-foundation engine exists anywhere in this
+     codebase -- reported as `not_available` in the module catalog rather than silently
+     left out or faked with a borrowed formula.
+     - **New: `app/services/foundation_design_suite.py`.** `MODULE_REGISTRY` --
+       one entry per integrated module (`shallow_foundation`, `pile_capacity`,
+       `pile_group`, `lateral_pile`, `rock_socket_pile`, `well_foundation`,
+       `retaining_wall`), each naming exactly which existing function it reuses,
+       whether it's borehole-aware, and its required/optional user inputs.
+       `NOT_AVAILABLE_MODULES` (`combined_footing`, `raft_foundation`) with an honest
+       one-line reason each. Borehole auto-sourcing reuses calculators.py's OWN
+       `_founding_layer`/`_resolve_field`/`_weighted_overburden` helpers (imported, not
+       reimplemented) for soil-property modules (shallow foundation, well foundation,
+       lateral pile's near-surface cohesion/N), and a new small
+       `rock_params_from_borehole()` (first rock-type layer by `rock_type`/`rqd_pct`
+       presence -> `rock_top_depth_m`/`cr_percent`/`rqd_percent`/`qc_kgcm2`) for rock
+       socket pile -- so a rock-socket design on a borehole with a logged rock layer needs
+       only geometry + method from the user, not re-typed CR/RQD/UCS. User-provided values
+       always win over auto-sourced ones. Retaining wall is deliberately EXCLUDED from
+       borehole auto-sourcing -- `retaining_wall_calculator.py`'s own docstring says
+       explicitly it's "NOT borehole-aware ... soil is a single set of backfill/foundation
+       parameters here, matching the source workbook's own Inputs sheet", a design decision
+       from whoever built it against Raahi's reference workbook; overriding that to force
+       borehole-sourcing would be changing working, audited behaviour without a verified
+       bug, which this step's own brief says not to do -- so the Suite lets a project/
+       borehole be selected for context, but the module still requires manual soil inputs,
+       and says so explicitly in its own `warnings`. If a required input (after merging
+       auto-sourced + user values) is still missing, OR a borehole-aware module has no
+       borehole selected, the calculation engine is **never called** -- `missing_inputs`
+       lists exactly what's needed. A real engine `ValueError`/`ZeroDivisionError` surfaces
+       as `error`, never hidden. `assemble_module_response()` (pure function) builds the
+       Input / Assumptions / Method / Calculation / Code Reference / Governing Result /
+       Warnings structure the brief asked for; `_governing_result()` picks the one
+       headline number per module type a design decision actually hinges on (e.g.
+       `recommended_sbc_t_m2` for shallow foundation, `governing_group_capacity_t` for pile
+       group, static/seismic sliding+overturning+bearing PASS/FAIL for retaining wall) --
+       full engine output still available underneath in `calculation.full_output` for detail.
+     - **New: `app/routers/foundation_design.py` -- `GET /api/foundation-design/modules`,
+       `POST /api/foundation-design/run`.** `FoundationDesignRequest` schema added to
+       `app/schemas.py` (`module`, free-form `inputs` dict, optional `project_id`/
+       `borehole_id` -- free-form because the 7 modules genuinely need different input
+       shapes, matching each one's own already-existing typed request schema). Registered
+       in `main.py` alongside the other 11 routers.
+     - **Verification (sandbox, DB-free -- see `backend/tests/test_foundation_design_suite.py`
+       header):** a new `test_module_registry_matches_real_engine_signatures()` check
+       (`inspect.signature`) catches a registry entry that names an input the real engine
+       function doesn't actually accept -- this SAME check is what caught 4 real mistakes
+       DURING this build, all in the new Suite code, none in the underlying calculators:
+       `_governing_result()`'s first draft read `Qa_group`/`cap_result`/
+       `allowable_capacity_t`/`fos_sliding` etc., none of which are the real
+       `run_pile_group_analysis`/`run_rock_socket_pile`/`run_retaining_wall_analysis`
+       return keys (`governing_group_capacity_t`/`cap_load_distribution`/
+       `safe_pile_capacity_compression_t`/`stability["static"]["FoS_sliding"]`) -- fixed by
+       reading each function's actual `return {...}` before writing the mapping, not after.
+       Both scenarios the brief explicitly asked for, using real-project-data-shaped mock
+       boreholes: (A) shallow foundation, 2m x 2m footing at 1.5m depth on a mocked
+       clay-over-sand borehole -- `recommended_sbc` computed via the real
+       `run_batch_matrix`, governing criterion correctly reported. (B) single pile, 600mm
+       dia x 12m on the same borehole -- `allowable_compression_capacity_t` computed via
+       the real `run_pile_capacity`. Plus: pile group (2x2 @1.5m spacing, real
+       `run_pile_group_analysis`), rock socket pile (auto-sourced CR/RQD/UCS from a mocked
+       rock layer, real `run_rock_socket_pile` Method 1), well foundation (confirms the
+       newly-wired router path runs the untouched engine correctly), retaining wall
+       (confirms it correctly stays manual-input and says so in its own warnings), a
+       missing-data case (engine not called), and a not-available module case
+       (`raft_foundation` reported honestly). All 10 tests pass
+       (`python3 tests/test_foundation_design_suite.py`), plus all 8 from Step 10's own
+       test file still pass unchanged. `python3 -m py_compile` clean across the entire
+       backend tree.
+     - **Not done / still open:** No live end-to-end test through the actual FastAPI/React
+       app was possible from this sandbox (no network, no `fastapi`/`sqlalchemy` installed
+       here) -- `run_foundation_design()`'s real DB project/borehole lookup needs
+       spot-checking on Raahi's live deploy, same honest gap as Step 10. No frontend UI page
+       was built in this pass -- both endpoints exist and are tested at the service layer,
+       reachable via `/docs` for now; a unified Foundation Design screen (module picker +
+       project/borehole selector + the 7-section result view) is a natural next step, and
+       could reuse the AI Advisor's same structured-response rendering since the section
+       names are deliberately similar (Input/Assumptions/Method/Calculation/Code
+       Reference/Governing Result/Warnings here vs Answer/Project Data Basis/Calculation
+       Method/Code Reference/Result/Warnings there). Combined footing and raft foundation
+       remain genuinely unbuilt -- not a Suite limitation, a codebase gap; building either
+       would be new calculation-engine work, not integration work, so deliberately left out
+       of this step per the brief's "do not rebuild working calculation formulas" /
+       "integrate... where already supported" framing.
 
 ---
 
