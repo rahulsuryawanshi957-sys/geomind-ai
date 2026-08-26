@@ -5778,7 +5778,7 @@ scoped).
        of this step per the brief's "do not rebuild working calculation formulas" /
        "integrate... where already supported" framing.
 
-114. **Advanced Geotechnical Analysis Suite -- Step 12, 23 Aug 2026.** Same "audit first,
+114. **Advanced Geotechnical Analysis Suite -- Step 12, 23 Aug 2026, commit `47ccf3b`.** Same "audit first,
      integrate what exists, report honestly what doesn't" pattern as Step 11, applied to a
      different set of modules: liquefaction, consolidation/settlement, slope stability,
      seepage, ground improvement, rock engineering (incl. pressuremeter/plate-load-test).
@@ -5873,7 +5873,9 @@ scoped).
        limitation, a codebase gap; building either is new calculation-engine work, out of
        scope for "do not rebuild working calculations" / "never invent missing formulas".
 
-115. **Exact B x D Pair Length bug fixed + Batch strengthened -- Step 13, 23 Aug 2026.**
+115. **Exact B x D Pair Length bug fixed + Batch strengthened -- Step 13, 23 Aug 2026, commit
+     `13a1cc1` (final -- first push `747db84` failed Render's TS build, see the "Correction
+     after first deploy attempt failed" note at the end of this entry).**
 
      **PART A -- root cause and fix.** The known bug had TWO parts, both in the frontend
      (`pages/BatchAnalysis.tsx`), neither in the backend engine:
