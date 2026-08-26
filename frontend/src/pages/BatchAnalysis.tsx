@@ -5,6 +5,7 @@ import { Link } from 'react-router-dom'
 import { api } from '../api/client'
 import TheorySection from '../components/TheorySection'
 import { getDisplayedRows, buildBatchSummary, type ReplacementFilter, type StatusFilter } from '../utils/batchResults'
+import { parseNumberList, parseCases } from '../utils/batchCaseParser'
 
 // Settlement stress-diagram / influence-zone explainer -- added 5 Aug 2026,
 // same request pattern as the other calculators. Mirrors the actual logic
@@ -43,73 +44,11 @@ function SettlementInfluenceDiagram() {
   )
 }
 
-function parseNumberList(input: string): number[] {
-  return input
-    .split(',')
-    .map((s) => parseFloat(s.trim()))
-    .filter((n) => !isNaN(n) && n > 0)
-}
-
-// Exact B x D pair mode (Step 2, Aug 2026) -- bulk paste, one case per line.
-// Accepts "B, D" (case ID auto-generated C001, C002, ...) or
-// "CaseID, B, D" (explicit ID) -- lines can mix both styles. This is the
-// "practical bulk-entry method" the brief asked for instead of a
-// click-Add-Case-100-times UI, kept as a plain textarea consistent with how
-// widths/depths are already entered as comma lists elsewhere on this page.
-//
-// Soil Replacement (Step 3, Aug 2026) -- an OPTIONAL trailing block after a
-// "|" lets a single line carry its own independent replacement config, so
-// different cases can use different replacement depths in one paste, e.g.:
-//   C001, 1.5, 1.5
-//   C002, 1.5, 1.5 | 1.0, 2.0, 0.5, 35
-//   C003, 2.0, 2.0 | 1.5, 2.0, 0.5, 35
-// "| ReplDepth, ReplGamma, ReplCohesion, ReplPhi" -- ReplDepth and
-// ReplGamma are required if the "|" is present at all (matches the
-// backend's required-field validation); ReplCohesion/ReplPhi may be left
-// blank but at least one of the two must be given. A line with no "|" gets
-// no replacement (replacement stays undefined, same as before Step 3).
-function parseCases(input: string): { case_id: string; width_m: number; depth_m: number; replacement?: any }[] {
-  const lines = input.split('\n').map((l) => l.trim()).filter(Boolean)
-  const cases: { case_id: string; width_m: number; depth_m: number; replacement?: any }[] = []
-  let autoIdx = 1
-  for (const rawLine of lines) {
-    const [linePart, replPart] = rawLine.split('|').map((s) => s.trim())
-    const parts = linePart.split(/[,\t]/).map((p) => p.trim()).filter((p) => p !== '')
-    if (parts.length < 2) continue
-    let case_id: string, width_m: number, depth_m: number
-    if (parts.length >= 3 && isNaN(parseFloat(parts[0]))) {
-      case_id = parts[0]
-      width_m = parseFloat(parts[1])
-      depth_m = parseFloat(parts[2])
-    } else {
-      width_m = parseFloat(parts[0])
-      depth_m = parseFloat(parts[1])
-      case_id = `C${String(autoIdx).padStart(3, '0')}`
-    }
-    autoIdx++
-    if (!isNaN(width_m) && !isNaN(depth_m) && width_m > 0 && depth_m > 0) {
-      const entry: { case_id: string; width_m: number; depth_m: number; replacement?: any } = { case_id, width_m, depth_m }
-      if (replPart) {
-        const rp = replPart.split(',').map((p) => p.trim())
-        const depth = parseFloat(rp[0])
-        const gamma = parseFloat(rp[1])
-        const cohesion = rp[2] !== undefined && rp[2] !== '' ? parseFloat(rp[2]) : undefined
-        const phi = rp[3] !== undefined && rp[3] !== '' ? parseFloat(rp[3]) : undefined
-        if (!isNaN(depth) && !isNaN(gamma)) {
-          entry.replacement = {
-            enabled: true,
-            replacement_depth_m: depth,
-            bulk_density_t_m3: gamma,
-            ...(cohesion !== undefined && !isNaN(cohesion) ? { cohesion_t_m2: cohesion } : {}),
-            ...(phi !== undefined && !isNaN(phi) ? { friction_angle_deg: phi } : {}),
-          }
-        }
-      }
-      cases.push(entry)
-    }
-  }
-  return cases
-}
+// parseNumberList / parseCases moved to ../utils/batchCaseParser.ts (Step 13,
+// 23 Aug 2026) -- pure parsing logic, zero React/router deps, so it can be
+// unit-tested standalone with just `tsc`+`node` (see
+// utils/__tests__/batchCaseParser.test.ts). Behavior here is UNCHANGED from
+// before the move; this file now just imports both.
 
 // Optional manual pins. Any field left blank is auto-sourced by the backend
 // (founding layer -> nearest neighbour -> borehole average). Anything filled
@@ -253,7 +192,9 @@ export default function BatchAnalysis() {
   const widths = parseNumberList(widthsInput)
   const depths = parseNumberList(depthsInput)
   const comboCount = widths.length * depths.length
-  const exactCases = parseCases(casesInput)
+  const exactParsed = parseCases(casesInput)
+  const exactCases = exactParsed.cases
+  const exactInvalidLines = exactParsed.invalidLines
   const exactCaseIds = exactCases.map((c) => c.case_id)
   const exactDuplicateIds = [...new Set(exactCaseIds.filter((id, i) => exactCaseIds.indexOf(id) !== i))]
   const activeLayerOverrideCount = Object.values(layerSoilTypeOverrides).filter((v) => v).length
@@ -392,6 +333,7 @@ export default function BatchAnalysis() {
         borehole_id: selectedBoreholeId,
         cases: exactCases,
         shape,
+        length_m: lengthOverride ? parseFloat(lengthOverride) : null,
         fos: parseFloat(fos) || 2.5,
         allowable_settlement_mm: parseFloat(allowableSettlement) || 25,
         consolidation_type: consolidationType,
@@ -554,14 +496,15 @@ export default function BatchAnalysis() {
                 <>
                   <div>
                     <label className="text-xs text-slate-400 mb-1 block">
-                      Exact cases — one per line: "B, D" (case ID auto-generated) or "CaseID, B, D"
+                      Exact cases — one per line: "B, D" or "CaseID, B, D" (uses the global Footing length
+                      L below), or "B, D, L" / "CaseID, B, D, L" (this case's own L, overrides the global one)
                     </label>
                     <textarea
                       className="gm-input w-full font-mono text-xs"
                       rows={6}
                       value={casesInput}
                       onChange={(e) => setCasesInput(e.target.value)}
-                      placeholder={'1.5, 1.5\n2.0, 1.5\n2.0, 2.0\n2.5, 2.0'}
+                      placeholder={'1.5, 1.5\n2.0, 1.5, 2.0\nCase-1, 2.0, 2.0\nCase-2, 2.5, 2.0, 2.4'}
                     />
                   </div>
                   <p className="text-[11px] text-slate-500">
@@ -570,10 +513,29 @@ export default function BatchAnalysis() {
                   {exactDuplicateIds.length > 0 && (
                     <p className="text-[11px] text-rose-400">Duplicate case ID(s): {exactDuplicateIds.join(', ')} — must be unique.</p>
                   )}
+                  {exactInvalidLines.length > 0 && (
+                    <div className="text-[11px] text-rose-400 space-y-0.5">
+                      <p>{exactInvalidLines.length} line{exactInvalidLines.length !== 1 ? 's' : ''} could not be read and will be skipped:</p>
+                      {exactInvalidLines.map((il, i) => (
+                        <p key={i} className="text-rose-400/80 pl-2 font-mono">"{il.line}" — {il.reason}</p>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-[11px] text-slate-500">
+                    Accepted formats, one per line: <span className="font-mono">B, D</span> ·{' '}
+                    <span className="font-mono">CaseID, B, D</span> ·{' '}
+                    <span className="font-mono">B, D, L</span> ·{' '}
+                    <span className="font-mono">CaseID, B, D, L</span>. Case ID is auto-generated
+                    (C001, C002, …) when omitted. L (footing length), when given on a line, applies to
+                    JUST that case; every other case keeps using the global "Footing length L" field below
+                    (blank there = square, L=B). Example: <span className="font-mono">Case-1, 1.5, 1.5, 2.0</span> means
+                    B=1.5m, D=1.5m, L=2.0m for Case-1 only.
+                  </p>
                   <p className="text-[11px] text-slate-500">
                     Optional per-case Soil Replacement: add <span className="font-mono">| depth, γ, c, φ</span> after a line
-                    to replace soil down to that depth for JUST that case (original data untouched). c and φ can be left blank but at least one is needed. Example:{' '}
-                    <span className="font-mono">C002, 1.5, 1.5 | 1.0, 2.0, 0.5, 35</span>
+                    (after the B/D/L part) to replace soil down to that depth for JUST that case (original data untouched).
+                    c and φ can be left blank but at least one is needed. Example:{' '}
+                    <span className="font-mono">C002, 1.5, 1.5, 2.0 | 1.0, 2.0, 0.5, 35</span>
                   </p>
                 </>
               )}

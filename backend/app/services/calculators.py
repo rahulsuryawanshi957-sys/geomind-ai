@@ -1280,6 +1280,7 @@ def run_batch_cases(
     consolidation_type: str = "NCS", rigidity_factor: float = 1.0,
     overrides: dict | None = None, default_method: str | None = None,
     configuration_id: str | None = None, default_settlement_method: str | None = None,
+    length_m: float | None = None,
 ) -> dict:
     """
     Exact B x D pair mode (Step 2, Aug 2026) -- runs EXACTLY the given cases,
@@ -1295,6 +1296,19 @@ def run_batch_cases(
     read-only guarantee as grid mode (nothing here calls back into a
     SoilLayer object; every property is read via getattr and returned in a
     fresh dict).
+
+    `length_m` (Step 13, 23 Aug 2026 -- fixes the "Exact B×D Pair Length
+    bug"): batch-wide default footing length, same meaning as
+    run_batch_matrix's own `length_m` (`None` -> square, L=B, exactly
+    `_run_one_batch_case`'s existing default). THIS PARAMETER DID NOT EXIST
+    BEFORE -- there was previously no way to give exact-pairs mode a global
+    L at all, only ever a per-case one (which itself had no way to reach
+    this function from the UI's text parser -- see BatchAnalysis.tsx's
+    parseCases()). A case's own `c["length_m"]`, when present and not None,
+    overrides this batch-wide value for that case only; a case that omits
+    the key (or has it explicitly None) falls back to this parameter --
+    same override-layering convention as fos/allowable_settlement_mm/
+    rigidity_factor/consolidation_type below.
 
     Case IDs must be unique within one request (validated up front, before
     any calculation runs) -- this is a request-shape rule, not an engineering
@@ -1386,9 +1400,11 @@ def run_batch_cases(
     combos = []
     for c in cases:
         case_overrides = {**batch_overrides, **(c.get("overrides") or {})}
+        case_length_m = c.get("length_m")
         combos.append(_run_one_batch_case(
             layers=layers, water_table_depth_m=water_table_depth_m,
-            width_m=c.get("width_m"), depth_m=c.get("depth_m"), length_m=c.get("length_m"),
+            width_m=c.get("width_m"), depth_m=c.get("depth_m"),
+            length_m=case_length_m if case_length_m is not None else length_m,
             shape=shape,
             fos=c.get("fos", fos),
             allowable_settlement_mm=c.get("allowable_settlement_mm", allowable_settlement_mm),

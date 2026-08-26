@@ -5873,6 +5873,146 @@ scoped).
        limitation, a codebase gap; building either is new calculation-engine work, out of
        scope for "do not rebuild working calculations" / "never invent missing formulas".
 
+115. **Exact B x D Pair Length bug fixed + Batch strengthened -- Step 13, 23 Aug 2026.**
+
+     **PART A -- root cause and fix.** The known bug had TWO parts, both in the frontend
+     (`pages/BatchAnalysis.tsx`), neither in the backend engine:
+     (1) `parseCases()` (the Exact-pairs textarea parser) only ever read 2-3 comma-separated
+     values per line -- a 4th value (an intended per-case footing length L) was silently
+     dropped with **zero warning**, whether or not the line also had an explicit CaseID.
+     (2) Worse and more fundamental: `runExactPairsBatch()` **never sent the shared "Footing
+     length L" field's value to the backend at all** -- meaning the field shown on screen in
+     Exact-pairs mode had ZERO effect on any calculation, silently, regardless of what an
+     engineer typed into it. Confirmed backend-side too: `run_batch_cases()` had NO
+     batch-wide `length_m` parameter to receive such a value even if the frontend had sent
+     one -- only a per-case one existed.
+     - **Fix, all three layers:**
+       - `app/services/calculators.py::run_batch_cases()` -- added a `length_m: float | None
+         = None` batch-wide parameter (mirrors `run_batch_matrix`'s own, unchanged, existing
+         one); each case's own `length_m`, when not None, overrides it for that case only
+         (`case_length_m if case_length_m is not None else length_m`). `_run_one_batch_case`
+         itself -- the actual shear/settlement engine -- **was not touched at all**.
+       - `app/schemas.py::BatchCasesRequest` / `app/routers/calculators.py`'s `/batch-cases`
+         endpoint -- added/threaded the same `length_m` field through.
+       - `frontend/src/utils/batchCaseParser.ts` (NEW FILE -- `parseCases`/`parseNumberList`
+         extracted out of `BatchAnalysis.tsx` into their own zero-dependency module,
+         specifically so they can be unit-tested with nothing but `tsc`+`node`, no
+         React/router in the import chain) -- now accepts, per line: `"B, D"` /
+         `"CaseID, B, D"` (unchanged, uses the global L) / `"B, D, L"` / `"CaseID, B, D, L"`
+         (NEW -- this case's own L, overrides the global one). Disambiguation: part-count
+         plus whether the first part parses as a number, extending the exact heuristic the
+         original 2/3-part cases already used rather than replacing it. A line that fails to
+         parse (too few parts, non-numeric/non-positive B, D, or L, or an ambiguous 4-numeric-
+         part line) is now collected into a returned `invalidLines` list with a plain-English
+         reason instead of being silently dropped or misread -- surfaced in the UI directly
+         under the textarea.
+       - `pages/BatchAnalysis.tsx` -- now imports the extracted parser, sends the global
+         `length_m` to `/batch-cases` (the fix for bug-half (2) above), and the help text
+         below the textarea lists all four accepted formats with the brief's own example
+         (`Case-1, 1.5, 1.5, 2.0` -> B=1.5m, D=1.5m, L=2.0m for that case only).
+     - **Verification:** re-parsed the brief's own example case and confirmed
+       B=1.5/D=1.5/L=2.0 exactly; confirmed the OLD "B,D,L" silent-misread failure mode is
+       gone (that shape is now either parsed correctly with all 3 values, or explicitly
+       rejected -- never silently truncated to just B,D again).
+
+     **Regression tests (both new, both actually run in this sandbox, zero pre-existing
+     tests touched):**
+     - `frontend/src/utils/__tests__/batchCaseParser.test.ts` (NEW) -- framework-free (no
+       jest/vitest configured in this project), run via `tsc --ignoreConfig --module
+       commonjs ... && node ...` (exact command in the file's header comment). **60
+       assertions, all passing**: all 4 valid formats individually, the brief's own example
+       verbatim, a mixed batch (old and new formats on different lines together), 10 invalid-
+       input cases (too few parts, non-numeric/zero/negative B, D, and L, the ambiguous
+       4-numeric-part case, a bad line among good ones not taking down the batch), and
+       interaction with the existing Soil Replacement `"|"` suffix (Step 3) to confirm the
+       new L column didn't break that.
+     - `backend/tests/test_step13_exact_pair_length.py` (NEW, pytest-style, matches this
+       repo's existing `test_batch_analysis.py`/`test_step8_hardening.py` convention) -- **10
+       tests, all passing** (manually executed in this sandbox with a small `pytest.raises`/
+       `pytest.mark.parametrize` stub, since `pytest` itself isn't installed here -- real run
+       command `pytest tests/test_step13_exact_pair_length.py -v` is in the file's own
+       header for Raahi's CI/local env): global-fallback, per-case-override, explicit-None-
+       falls-back-to-global, no-cross-contamination across multiple cases with different
+       per-case L's, invalid (negative) L at both the global and per-case level producing a
+       case-level error (not a crash, and not taking down sibling cases), and two grid-mode
+       (`run_batch_matrix`) confirmation tests proving that mode is completely untouched.
+     - Also re-ran the two PRE-EXISTING batch test files unchanged
+       (`test_batch_analysis.py`: 46 tests, `test_step8_hardening.py`: 11 tests) -- **all 57
+       still pass**, confirming this fix did not regress grid mode, soil replacement, method
+       selection, or anything else already working. **Total across all three files: 67
+       backend + 60 frontend = 127 assertions, 0 failures.**
+
+     **PART B -- Batch & Scenario Automation strengthened.** Audited first, per the brief:
+     `run_batch_cases()` already had, per-case, essentially everything the brief listed --
+     multiple foundation sizes (B/D/L), soil replacement scenarios, method comparison
+     (`BatchCaseInput.method`), automatic per-case governing (shear vs settlement, the
+     existing `governing` key), and rich traceability (`parameter_trace`,
+     `original_soil_profile`, `effective_soil_profile`, `founding_layer`) -- all already
+     built in Steps 2/3/5/7, none of it rebuilt here. **The one genuinely missing piece:
+     running one case set across MULTIPLE boreholes/design locations in a single request --
+     every existing batch endpoint took exactly one `borehole_id`.**
+     - **New: `app/services/batch_orchestrator.py`.** `run_project_batch()` calls the
+       EXISTING `run_batch_cases()` completely unchanged, once per selected borehole in a
+       project (explicit `borehole_ids`, or every borehole linked to the project if omitted),
+       then aggregates: a borehole with zero layers is skipped with a clear per-borehole
+       reason (contributes NO fabricated result); an **overall cross-borehole governing
+       case** (lowest `recommended_sbc` across every valid case x borehole combination, same
+       "lowest wins" convention `critical_combination` already used within one borehole, now
+       extended across several); an **honest, opt-in pass/fail** -- only when the caller
+       supplies a real `required_sbc_t_m2` (this codebase has no applied-load/demand concept
+       anywhere else either, so a default threshold would be invented data, not read: every
+       row without one gets `status: "calculated_no_threshold_given"`, never a fabricated
+       verdict); and a code reference (batch results had never carried one before -- the
+       existing `/batch`/`/batch-cases` endpoints never called `_finalize_result` the way
+       every single-case calculator does).
+     - **New: `MultiBoreholeBatchRequest` schema + `POST /api/calculators/batch-multi-
+       borehole`** -- same free-form-reuse pattern as `BatchCasesRequest`, thin router
+       wrapper around the new orchestrator.
+     - **Verification (real data):** parsed the real `BH_Log_Converter_Master_fixed.xlsx`
+       borehole (20 layers) into two independent "locations" (same clean real soil data,
+       different water tables, to isolate and confirm the ORCHESTRATION plumbing rather than
+       needing genuinely different geology) plus a third, deliberately empty borehole, all
+       under one test project, and ran a 2-case batch across all three with
+       `required_sbc_t_m2=15.0`: both real boreholes calculated correctly and independently
+       (4 total case results), both correctly flagged `status: "fail"` against the given
+       threshold (real recommended SBC ~0.9-1.0 t/m2 for this thin near-surface clay,
+       genuinely below 15), the empty borehole was skipped with its reason and contributed
+       zero rows, and the overall-governing case correctly picked the lowest SBC across all
+       of them. Separately confirmed: omitting `required_sbc_t_m2` entirely produces
+       `status: "calculated_no_threshold_given"` on every row (no invented pass/fail) plus an
+       explicit warning saying so; an explicit `borehole_ids` filter correctly narrows to
+       just the requested borehole(s); a nonexistent `project_id` raises a clear error rather
+       than returning an empty/misleading result.
+     - **Real (unrelated) bug encountered while testing, NOT fixed here (out of scope):**
+       running the SAME multi-borehole test against the real `ASL-86-2026BH_1-4.xlsx` file
+       (instead of the clean file above) crashed with `TypeError: unsupported operand
+       type(s) for + : 'float' and 'str'` inside `_resolve_field`'s cohesion-averaging logic
+       -- this is the SAME underlying data-quality issue already documented in
+       PROJECT_STATUS entry #109 (Step 7: raw `-`/`#VALUE!` placeholder text surviving into
+       numeric fields), just reached through a different code path (a live calculation's
+       field-averaging, not `validate_layer_ranges`' warning check this time). This is a
+       pre-existing gap in a shared calculation-support helper used by every single-borehole
+       calculator, not something Batch Analysis or Step 13 introduced -- and fixing
+       `_resolve_field`'s arithmetic was explicitly out of scope ("do not change existing
+       calculation formulas"). Deliberately left unfixed and reported here rather than
+       silently patched; noted as a remaining limitation below.
+     - **Not done / still open:** No live end-to-end test through the actual FastAPI/React
+       app was possible from this sandbox (no network, no `sqlalchemy`/`pytest`/frontend
+       `node_modules` installed here) -- both the Part A UI change and the new Part B
+       endpoint need spot-checking on Raahi's live deploy, same honest gap as every prior
+       step. **No frontend UI was built for the new multi-borehole batch endpoint** --
+       `/api/calculators/batch-multi-borehole` exists and is tested at the service layer,
+       reachable via `/docs` for now (same "backend done, frontend pending" status as Steps
+       11/12's Suites). The `_resolve_field` non-numeric-value crash above remains
+       unfixed -- any borehole with a raw placeholder string (`-`, `#VALUE!`) in a field an
+       actual calculation needs to average across two layers will still crash that specific
+       calculation; Step 7's fix only covers `validate_layer_ranges`' warning-check path, not
+       this one. "Structured/exportable batch results" for the NEW multi-borehole view specif-
+       ically has no dedicated CSV/DOCX export yet (the existing single-borehole batch DOCX
+       report, from Step 4, is unchanged and still works for single-borehole batches) -- the
+       JSON response itself is fully structured, but a combined multi-borehole export
+       document was not built in this pass.
+
 ---
 
 ## How to give Raahi an update (workflow reminder for whoever's helping)

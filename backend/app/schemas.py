@@ -180,6 +180,12 @@ class BatchCasesRequest(BaseModel):
     borehole_id: str
     cases: list[BatchCaseInput]
     shape: str = "square"
+    length_m: float | None = None  # Step 13 (23 Aug 2026) -- batch-wide global Footing Length,
+    # same "blank = square, L=B" fallback as BatchRunRequest.length_m (grid mode) already has.
+    # A case's own BatchCaseInput.length_m, when given, overrides this for that case only --
+    # fixes the "Exact B×D Pair Length bug": previously this request had no global length_m
+    # field at ALL, so the shared "Footing length L" field shown in the UI silently had zero
+    # effect while in Exact-pairs mode, regardless of what the engineer typed into it.
     fos: float = 2.5
     allowable_settlement_mm: float = 25
     consolidation_type: str = "NCS"
@@ -194,6 +200,46 @@ class BatchCasesRequest(BaseModel):
     # A case's own `configuration_id` (BatchCaseInput.configuration_id) overrides this for that
     # case only. None -> the untouched DEFAULT (this request's own fos/allowable_settlement_mm/
     # rigidity_factor/consolidation_type fields above). See services/configurations.py.
+
+
+class MultiBoreholeBatchRequest(BaseModel):
+    """
+    Step 13 Part B (23 Aug 2026) -- runs the SAME exact-pairs case set across
+    every selected borehole in a project in one request, reusing
+    run_batch_cases() completely unchanged, once per borehole (see
+    app/services/batch_orchestrator.py). This is the one genuinely new
+    capability Part B adds -- everything else it asked for (multiple design
+    cases, soil replacement scenarios, method comparison via BatchCaseInput's
+    own `method`, per-case governing shear-vs-settlement) already existed in
+    run_batch_cases()/BatchCasesRequest above; only "multiple boreholes/design
+    locations" in a single request was actually missing before this.
+
+    `borehole_ids`: explicit list to run, or omit/empty to run every
+    borehole currently linked to the project. A borehole with zero layers is
+    skipped with a clear per-borehole reason (never a fabricated result) --
+    see run_project_batch()'s docstring.
+
+    `required_sbc_t_m2`: OPTIONAL. If given, each result row gets an honest
+    pass/fail (`recommended_sbc >= required_sbc_t_m2`). If omitted, no
+    pass/fail claim is made at all -- this system has no notion of an
+    applied/demand load anywhere else either, so inventing a default
+    threshold here would be exactly the kind of misleading result the brief
+    says not to produce.
+    """
+    project_id: str
+    borehole_ids: list[str] = []
+    cases: list[BatchCaseInput]
+    shape: str = "square"
+    length_m: float | None = None
+    fos: float = 2.5
+    allowable_settlement_mm: float = 25
+    consolidation_type: str = "NCS"
+    rigidity_factor: float = 1.0
+    overrides: dict = {}
+    method: str | None = None
+    settlement_method: str | None = None
+    configuration_id: str | None = None
+    required_sbc_t_m2: float | None = None
 
 
 class LiquefactionRequest(BaseModel):

@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import CalculationLog, BoreholeProfile, CalcConfiguration
-from app.schemas import CalculatorRequest, BatchRunRequest, BatchCasesRequest, LiquefactionRequest, PileCapacityRequest, PileCommandRequest, LateralCapacityRequest, RetainingWallRequest, RockBearingCapacityRequest, GroundImprovementRequest, RockSocketPileRequest, PileGroupRequest, CalcConfigurationCreateRequest, SettlementMultilayerRequest
+from app.schemas import CalculatorRequest, BatchRunRequest, BatchCasesRequest, LiquefactionRequest, PileCapacityRequest, PileCommandRequest, LateralCapacityRequest, RetainingWallRequest, RockBearingCapacityRequest, GroundImprovementRequest, RockSocketPileRequest, PileGroupRequest, CalcConfigurationCreateRequest, SettlementMultilayerRequest, MultiBoreholeBatchRequest
 from app.services.calculators import CALCULATOR_REGISTRY, run_batch_matrix, run_batch_cases, run_liquefaction_analysis, run_settlement_multilayer, MAX_BATCH_CASES, BEARING_METHOD_REGISTRY, BEARING_METHOD_LABELS, DEFAULT_BEARING_METHOD, _validate_bearing_method, SETTLEMENT_METHOD_REGISTRY, SETTLEMENT_METHOD_LABELS, DEFAULT_SETTLEMENT_METHOD, _validate_settlement_method
 from app.services.pile_calculator import run_pile_capacity, parse_pile_command, run_lateral_capacity, run_pile_group_analysis
 from app.services.retaining_wall_calculator import run_retaining_wall_analysis
@@ -349,6 +349,43 @@ def run_batch(req: BatchRunRequest, db: Session = Depends(get_db)):
     return result
 
 
+# ---------------------------------------------------------------------------
+# Step 13 Part B (23 Aug 2026) -- multi-borehole batch. Reuses run_batch_cases
+# completely unchanged, once per selected borehole, via
+# app/services/batch_orchestrator.py. See that module's docstring for the
+# full audit of what already existed vs. what this genuinely adds.
+# ---------------------------------------------------------------------------
+@router.post("/batch-multi-borehole")
+def run_multi_borehole_batch_endpoint(req: MultiBoreholeBatchRequest, db: Session = Depends(get_db)):
+    from app.services.batch_orchestrator import run_project_batch
+
+    case_dicts = [c.model_dump() for c in req.cases]
+    if len(case_dicts) > MAX_BATCH_CASES:
+        raise HTTPException(422, f"Too many cases ({len(case_dicts)}) -- max {MAX_BATCH_CASES} per request.")
+
+    try:
+        result = run_project_batch(
+            db=db, project_id=req.project_id, borehole_ids=req.borehole_ids, cases=case_dicts,
+            shape=req.shape, length_m=req.length_m, fos=req.fos,
+            allowable_settlement_mm=req.allowable_settlement_mm,
+            consolidation_type=req.consolidation_type, rigidity_factor=req.rigidity_factor,
+            overrides=req.overrides, default_method=req.method,
+            default_settlement_method=req.settlement_method, configuration_id=req.configuration_id,
+            required_sbc_t_m2=req.required_sbc_t_m2,
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+    log = CalculationLog(
+        calculator_type="batch_multi_borehole",
+        inputs_json=json.dumps(req.model_dump()),
+        result_json=json.dumps(result),
+    )
+    db.add(log)
+    db.commit()
+    return result
+
+
 @router.post("/batch-cases")
 def run_batch_cases_endpoint(req: BatchCasesRequest, db: Session = Depends(get_db)):
     """Exact B x D pair mode (Step 2, Aug 2026) -- sibling to /batch (grid
@@ -408,7 +445,7 @@ def run_batch_cases_endpoint(req: BatchCasesRequest, db: Session = Depends(get_d
         result = run_batch_cases(
             layers=list(profile.layers), water_table_depth_m=profile.water_table_depth_m,
             cases=case_dicts,
-            shape=req.shape, fos=batch_effective["fos"],
+            shape=req.shape, length_m=req.length_m, fos=batch_effective["fos"],
             allowable_settlement_mm=batch_effective["allowable_settlement_mm"],
             consolidation_type=batch_effective["consolidation_type"],
             rigidity_factor=batch_effective["rigidity_factor"],
