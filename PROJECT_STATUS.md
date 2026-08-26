@@ -6012,6 +6012,24 @@ scoped).
        report, from Step 4, is unchanged and still works for single-borehole batches) -- the
        JSON response itself is fully structured, but a combined multi-borehole export
        document was not built in this pass.
+     - **Correction after first deploy attempt failed:** Render's real build (`tsc -b`,
+       which genuinely type-checks against every file's real type declarations) rejected the
+       first push with `TS2353: Object literal may only specify known properties, and
+       'length_m' does not exist in type '{...}'` at `BatchAnalysis.tsx`'s call to
+       `api.runBatchCases()` -- `api/client.ts`'s own TypeScript type for that function's
+       payload had never been updated to include the new `length_m` field, even though
+       `BatchAnalysis.tsx` was already sending it. This sandbox's own verification command
+       (`tsc --noResolve --skipLibCheck`, filtered to `TS1xxx` syntax errors only, same as
+       every prior step) does not catch this class of cross-file type error -- confirmed by
+       re-running it unfiltered and seeing the noise it's normally filtered against still
+       doesn't include a real type-mismatch check like this one. Fixed by adding `length_m?:
+       number | null` to `runBatchCases`'s payload type in `api/client.ts`, then re-verified
+       with a targeted, unfiltered check for `TS2353`/`TS2322`/`TS2339`/`TS2345` specifically
+       (not just `TS1xxx`) across all three changed frontend files -- clean. Worth noting for
+       future steps: the `TS1xxx`-only filter this repo's process has used since Step 6 is
+       good for catching syntax errors but is NOT sufficient to catch a type mismatch like
+       this one; a real `npm run build`-equivalent check (or at least a broader, unfiltered
+       `tsc` pass restricted to type-error codes) is the more reliable habit going forward.
 
 ---
 

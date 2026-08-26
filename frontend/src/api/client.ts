@@ -152,6 +152,16 @@ export const api = {
     method?: string | null
     configuration_id?: string | null
     settlement_method?: string | null
+    // Step 13 (23 Aug 2026) -- batch-wide global Footing Length, same
+    // meaning as runBatch's own length_m below. Missing from this type
+    // was the exact reason the "Exact B×D Pair Length bug" fix's global-L
+    // half never actually reached the backend: BatchAnalysis.tsx was
+    // already passing it, but TypeScript's excess-property check on an
+    // object literal rejected it at build time since this type didn't
+    // list it -- caught by Render's real `tsc -b` build, not by this
+    // sandbox's own --noResolve/--skipLibCheck syntax-only check, which
+    // doesn't type-check across files the way a real project build does.
+    length_m?: number | null
   }) => request<any>('/api/calculators/batch-cases', { method: 'POST', body: JSON.stringify(payload) }),
 
   // Step 6 (Formula Configuration & Versioning, Aug 2026) -- saved, named,
