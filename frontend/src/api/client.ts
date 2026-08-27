@@ -274,6 +274,26 @@ export const api = {
     return res.blob()
   },
 
+  // Automated Geotechnical Report Generator -- Step 14 (26 Aug 2026). Preview
+  // is read-only (GET, no recalculation); export renders that same
+  // structure to a file -- see app/services/report_generator.py.
+  getStructuredProjectReport: (projectId: string) =>
+    request<any>(`/api/reports/project/${projectId}/structured`),
+
+  exportProjectReport: async (
+    projectId: string,
+    payload: { format?: 'docx' | 'pdf'; extra_calc_log_ids?: string[]; include_ai_conclusion?: boolean }
+  ): Promise<Blob> => {
+    const res = await fetch(`${BASE_URL}/api/reports/project/${projectId}/export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: JSON.stringify(payload),
+    })
+    if (res.status === 401) { handleUnauthorized(); throw new Error('Not authenticated.') }
+    if (!res.ok) throw new Error(`Report export failed (${res.status}): ${await res.text()}`)
+    return res.blob()
+  },
+
   listConversations: (q?: string) =>
     request<any[]>(`/api/history/conversations${q ? `?q=${encodeURIComponent(q)}` : ''}`),
 

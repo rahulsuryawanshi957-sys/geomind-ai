@@ -7,11 +7,12 @@ from docx import Document as DocxDocument
 from reportlab.lib.pagesizes import A4
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 from reportlab.lib.styles import getSampleStyleSheet
-from app.schemas import ReportSectionRequest, AutoReportRequest, CombinedReportRequest
+from app.schemas import ReportSectionRequest, AutoReportRequest, CombinedReportRequest, ProjectReportExportRequest
 from app.rag.retrieval import retrieve
 from app.services.llm import generate_report_section
 from app.services.report_builder import build_batch_report_docx
 from app.services.combined_report_builder import build_combined_report_docx, _headline
+from app.services.report_generator import build_structured_report, render_project_report_docx, render_project_report_pdf
 from app.database import get_db
 from app.models import BoreholeProfile, CalculationLog
 
@@ -163,4 +164,79 @@ def combined_generate(req: CombinedReportRequest, db: Session = Depends(get_db))
         io.BytesIO(docx_bytes),
         media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         headers={"Content-Disposition": "attachment; filename=raahigeo_combined_report.docx"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Automated Geotechnical Report Generator -- Step 14 (26 Aug 2026). Picks a
+# Project and pulls together everything already stored/computed for it (see
+# app/services/report_generator.py's module docstring for the full audit of
+# what's reused vs genuinely new). The structured JSON below is the same
+# thing the person can preview/review before exporting -- export never
+# recalculates anything, it only renders that same structure to a file.
+# ---------------------------------------------------------------------------
+@router.get("/project/{project_id}/structured")
+def get_structured_project_report(project_id: str, db: Session = Depends(get_db)):
+    """Read-only preview of the full structured report -- every section the
+    brief asked for, each explicitly marked available/unavailable. This is
+    what the frontend shows before the person exports; nothing here is
+    generated text (see `engineering_conclusions`, which is deliberately
+    left unavailable here -- that's only written at export time)."""
+    try:
+        return build_structured_report(db, project_id)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@router.post("/project/{project_id}/export")
+def export_project_report(project_id: str, req: ProjectReportExportRequest, db: Session = Depends(get_db)):
+    """Renders the structured report (optionally with extra manually-picked
+    calculations, and an optional AI engineering-conclusion summary) to a
+    downloadable DOCX or PDF. See ProjectReportExportRequest's docstring for
+    `extra_calc_log_ids`, and report_generator.py's module docstring for
+    exactly what is/isn't recalculated (nothing is -- every figure is
+    CalculationLog's own stored result_json)."""
+    if req.format not in ("docx", "pdf"):
+        raise HTTPException(422, "format must be 'docx' or 'pdf'.")
+    try:
+        structured = build_structured_report(db, project_id, extra_calc_log_ids=req.extra_calc_log_ids)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+    ai_conclusion = None
+    if req.include_ai_conclusion:
+        s = structured["sections"]
+        included_calcs = (
+            s["foundation_calculations"]["items"] + s["advanced_analysis"]["items"] + s["batch_analysis_summary"]["items"]
+        )
+        digest = {
+            "project_name": structured["project_name"],
+            "site_investigation": s["site_investigation_details"]["data"],
+            "groundwater": s["groundwater"]["data"],
+            "calculations_included": [
+                {"type": e["calculator_type"], "headline": _headline(e["calculator_type"], e["result"])}
+                for e in included_calcs
+            ],
+            "warnings": s["warnings_and_limitations"]["data"],
+        }
+        if digest["calculations_included"] or s["site_investigation_details"]["available"]:
+            chunks = retrieve(f"engineering conclusion foundation recommendation {structured['project_name']}")
+            ai_conclusion = generate_report_section("Engineering Conclusion", digest, chunks)
+        structured["sections"]["engineering_conclusions"] = {
+            "available": bool(ai_conclusion), "data": ai_conclusion,
+            "note": None if ai_conclusion else "Not enough stored data yet to write a conclusion.",
+        }
+
+    if req.format == "pdf":
+        file_bytes = render_project_report_pdf(structured, ai_conclusion)
+        media_type = "application/pdf"
+        filename = f"raahigeo_project_report_{project_id}.pdf"
+    else:
+        file_bytes = render_project_report_docx(structured, ai_conclusion)
+        media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        filename = f"raahigeo_project_report_{project_id}.docx"
+
+    return StreamingResponse(
+        io.BytesIO(file_bytes), media_type=media_type,
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
     )

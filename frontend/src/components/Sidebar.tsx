@@ -5,7 +5,7 @@ import {
   Calculator, ScanSearch, FileSearch, Layers3, FlaskConical, Mountain, Gem,
   FileText, History, Bookmark, Settings, ChevronsLeft, ChevronsRight,
   Sun, Moon, LayoutGrid, Waves, Milestone, ArrowLeftRight, Boxes, Network,
-  Grid3x3, Wind, Layers,
+  Grid3x3, Wind, Layers, FileBarChart,
 } from 'lucide-react'
 import Logo from './Logo'
 
@@ -68,6 +68,7 @@ export const NAV_SECTIONS: { label: string | null; items: NavItem[] }[] = [
     items: [
       { to: '/reports', label: 'Engineering Reports', icon: FileText },
       { to: '/combined-report', label: 'Combined Report', icon: Layers },
+      { to: '/project-report', label: 'Automated Project Report', icon: FileBarChart },
       { to: '/history', label: 'History', icon: History },
       { to: '/bookmarks', label: 'Bookmarks', icon: Bookmark, soon: true },
       { to: '/settings', label: 'Settings', icon: Settings },

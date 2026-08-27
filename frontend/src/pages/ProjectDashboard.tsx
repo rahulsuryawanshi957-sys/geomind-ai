@@ -3,7 +3,7 @@ import { useParams, useNavigate, Link } from 'react-router-dom'
 import {
   ArrowLeft, Building2, MapPin, Hash, Layers3, Link2, X, Trash2,
   FileText, Calculator, FileBarChart, Construction, LayoutDashboard,
-  Droplets, FlaskConical, ChevronDown, ChevronUp, AlertTriangle,
+  Droplets, FlaskConical, ChevronDown, ChevronUp, AlertTriangle, ArrowRight,
 } from 'lucide-react'
 import { api } from '../api/client'
 
@@ -241,13 +241,20 @@ export default function ProjectDashboard() {
         </div>
       )}
 
-      {/* Documents / Calculations / Reports -- placeholders, per Step 4 scope
-          (full project-scoped modules for these aren't built yet; only
-          Boreholes/Lab Data are really linked so far). */}
+      {/* Documents / Calculations -- still placeholders, per Step 4 scope.
+          Reports is now real (Step 14, 26 Aug 2026) -- see
+          ProjectReportGenerator.tsx / app/services/report_generator.py. */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <PlaceholderCard icon={FileText} title="Documents" note="Project-scoped documents — coming soon." />
         <PlaceholderCard icon={Calculator} title="Calculations" note="Project-scoped calculation history — coming soon." />
-        <PlaceholderCard icon={FileBarChart} title="Reports" note="Project-scoped reports — coming soon." />
+        <Link to={`/project-report?project=${id}`} className="glass p-5 hover:bg-white/[0.04] transition-colors">
+          <div className="flex items-center gap-2 mb-2">
+            <FileBarChart size={16} className="text-violet-400" />
+            <span className="text-sm text-slate-200">Reports</span>
+            <ArrowRight size={12} className="text-slate-600 ml-auto" />
+          </div>
+          <p className="text-xs text-slate-500">Generate a structured geotechnical report from this project's stored data.</p>
+        </Link>
       </div>
 
       {showLinkPicker && id && (

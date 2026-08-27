@@ -378,6 +378,24 @@ class CombinedReportRequest(BaseModel):
     write_ai_summary: bool = True
 
 
+class ProjectReportExportRequest(BaseModel):
+    """
+    Automated Geotechnical Report Generator -- Step 14 (26 Aug 2026). Exports
+    the SAME structured data GET /api/reports/project/{project_id}/structured
+    returns (nothing is recalculated here) into a downloadable file.
+
+    `extra_calc_log_ids`: CalculationLog ids to include that could not be
+    auto-linked to the project -- rock_bearing_capacity, retaining_wall_
+    stability, ground_improvement, and rock_socket_pile all take standalone
+    parameters with no stored borehole/project link (see
+    report_generator.py's NOT_AUTO_LINKABLE_TYPES), so a run of one of these
+    has to be picked manually, same as Combined Project Report's `log_ids`.
+    """
+    format: str = "docx"  # "docx" | "pdf"
+    extra_calc_log_ids: list[str] = []
+    include_ai_conclusion: bool = True
+
+
 class SoilLayerOut(BaseModel):
     id: str
     from_m: float
