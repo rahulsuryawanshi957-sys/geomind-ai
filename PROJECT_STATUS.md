@@ -306,52 +306,6 @@ retaining wall stays manual-input by the original calculator's own design
 (see changelog #113). Combined footing and raft foundation are honestly
 reported as not built yet rather than faked. No frontend page yet.
 
-**Automated Geotechnical Report Generator** (`GET /api/reports/project/{id}/structured`,
-`POST /api/reports/project/{id}/export`, full frontend page -- built 26 Aug 2026,
-changelog #114) — pick a Project, get ONE structured report covering all 14 sections
-asked for: Project Information, Site/Investigation Details, Borehole Summary,
-Borehole/Soil Profiles, Groundwater, Lab Test Summary, Soil/Rock Engineering
-Interpretation (reuses Step 6 unchanged), Foundation Calculations, Advanced Analysis
-(liquefaction/lateral), Batch Analysis Summary, Code/Reference Citations, Engineering
-Conclusions (optional AI summary, same retrieve()+generate_report_section() pattern as
-Combined Project Report -- never a source of new figures), Warnings & Limitations, and
-Annexure/Data References. Every section is explicitly marked available/unavailable —
-nothing is guessed, and nothing is recalculated (every calculation figure is
-CalculationLog's own stored `result_json`, read back exactly as originally run).
-
-The one genuinely new piece of logic (see `app/services/report_generator.py`'s module
-docstring for the full audit of what's reused vs new): a CalculationLog -> Project
-linking rule, so most calculator runs land in the right report automatically. batch_matrix,
-batch_multi_borehole, pile_capacity, pile_group_analysis, liquefaction_analysis,
-lateral_capacity, and settlement_multilayer all carry a `borehole_id` (or, for
-batch_multi_borehole, a `project_id` directly) in their stored `inputs_json` and are
-auto-linked. rock_bearing_capacity, retaining_wall_stability, ground_improvement, and
-rock_socket_pile take standalone parameters with NO stored borehole/project link at all
-(by original design, per their own schemas) — these are honestly reported as "not
-auto-linkable" in Warnings & Limitations, and the frontend offers a manual picker (reusing
-the existing `/api/calculators/history` list, same pattern as Combined Project Report) to
-add specific runs of these four by hand when they belong in a report.
-
-Export supports **both DOCX and PDF** — reportlab was already a dependency (used by the
-existing `/api/reports/export/pdf` endpoint), so PDF export did not need a new library;
-PDF uses a more compact layout (headline figures + a few tables) than DOCX (full
-per-calculation sections, reusing `combined_report_builder.py`'s pile/pile-group/batch
-renderers and generic auto-table fallback UNCHANGED — this module never re-implements how
-a calculation renders). "Keep the report editable/structured internally before final
-export" is met by the GET /structured endpoint being the same JSON the frontend previews
-section-by-section before export — but there is NO backend persistence of person-made
-edits to that text yet; export always re-reads live from the database. See Known
-limitations below.
-
-Tested against a real Project end-to-end (one borehole, 3 soil/rock layers, one
-batch_matrix run, one pile_capacity run, one liquefaction_analysis run, and one manually-
-added rock_bearing_capacity run) — verified: correct section-by-section aggregation,
-correct auto-link vs manual-link tagging, cross-project isolation (a same-named
-borehole_id from a different project's calculation never leaks in), an empty project (zero
-boreholes) renders every section as "not available" without crashing, an unknown
-project_id raises a clean 404, and both DOCX and PDF export produce valid, correctly
-structured files. Full harness details in the Debugging Playbook.
-
 ## Known limitations / honest gaps
 
 - ~~Batch engine's width × depth grid is a cross-product only~~ -- **resolved 15 Aug
@@ -527,12 +481,6 @@ foundation combinations, in ~1 hour instead of a full day. Phases:
     performance numbers, regression matrix, and known issues carried
     forward for a future milestone.
     **Batch Analysis milestone is now complete — next roadmap area not yet defined.**
-12. **✅ DONE — Automated Geotechnical Report Generator, Step 14, 26 Aug 2026.** See
-    "What's built" above for the full writeup (sections, linking rule, DOCX+PDF export,
-    test coverage). Note: this list had drifted out of sync with "What's built" before this
-    entry too (Steps 9-13 -- Calculation Engine Hardening, AI Advisor, Foundation Design
-    Suite, Multi-Borehole Batch -- are documented up there but were never numbered here) --
-    **ask Raahi to confirm current status rather than trusting this numbered list's gaps.**
 
 If you're picking this up fresh: **ask Raahi which phase they're on** before assuming:
 they may have skipped ahead or asked for something adjacent (this has happened before —
