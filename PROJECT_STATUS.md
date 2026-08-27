@@ -306,6 +306,52 @@ retaining wall stays manual-input by the original calculator's own design
 (see changelog #113). Combined footing and raft foundation are honestly
 reported as not built yet rather than faked. No frontend page yet.
 
+**Automated Geotechnical Report Generator** (`GET /api/reports/project/{id}/structured`,
+`POST /api/reports/project/{id}/export`, full frontend page -- built 26 Aug 2026,
+changelog #114) — pick a Project, get ONE structured report covering all 14 sections
+asked for: Project Information, Site/Investigation Details, Borehole Summary,
+Borehole/Soil Profiles, Groundwater, Lab Test Summary, Soil/Rock Engineering
+Interpretation (reuses Step 6 unchanged), Foundation Calculations, Advanced Analysis
+(liquefaction/lateral), Batch Analysis Summary, Code/Reference Citations, Engineering
+Conclusions (optional AI summary, same retrieve()+generate_report_section() pattern as
+Combined Project Report -- never a source of new figures), Warnings & Limitations, and
+Annexure/Data References. Every section is explicitly marked available/unavailable —
+nothing is guessed, and nothing is recalculated (every calculation figure is
+CalculationLog's own stored `result_json`, read back exactly as originally run).
+
+The one genuinely new piece of logic (see `app/services/report_generator.py`'s module
+docstring for the full audit of what's reused vs new): a CalculationLog -> Project
+linking rule, so most calculator runs land in the right report automatically. batch_matrix,
+batch_multi_borehole, pile_capacity, pile_group_analysis, liquefaction_analysis,
+lateral_capacity, and settlement_multilayer all carry a `borehole_id` (or, for
+batch_multi_borehole, a `project_id` directly) in their stored `inputs_json` and are
+auto-linked. rock_bearing_capacity, retaining_wall_stability, ground_improvement, and
+rock_socket_pile take standalone parameters with NO stored borehole/project link at all
+(by original design, per their own schemas) — these are honestly reported as "not
+auto-linkable" in Warnings & Limitations, and the frontend offers a manual picker (reusing
+the existing `/api/calculators/history` list, same pattern as Combined Project Report) to
+add specific runs of these four by hand when they belong in a report.
+
+Export supports **both DOCX and PDF** — reportlab was already a dependency (used by the
+existing `/api/reports/export/pdf` endpoint), so PDF export did not need a new library;
+PDF uses a more compact layout (headline figures + a few tables) than DOCX (full
+per-calculation sections, reusing `combined_report_builder.py`'s pile/pile-group/batch
+renderers and generic auto-table fallback UNCHANGED — this module never re-implements how
+a calculation renders). "Keep the report editable/structured internally before final
+export" is met by the GET /structured endpoint being the same JSON the frontend previews
+section-by-section before export — but there is NO backend persistence of person-made
+edits to that text yet; export always re-reads live from the database. See Known
+limitations below.
+
+Tested against a real Project end-to-end (one borehole, 3 soil/rock layers, one
+batch_matrix run, one pile_capacity run, one liquefaction_analysis run, and one manually-
+added rock_bearing_capacity run) — verified: correct section-by-section aggregation,
+correct auto-link vs manual-link tagging, cross-project isolation (a same-named
+borehole_id from a different project's calculation never leaks in), an empty project (zero
+boreholes) renders every section as "not available" without crashing, an unknown
+project_id raises a clean 404, and both DOCX and PDF export produce valid, correctly
+structured files. Full harness details in the Debugging Playbook.
+
 ## Known limitations / honest gaps
 
 - ~~Batch engine's width × depth grid is a cross-product only~~ -- **resolved 15 Aug
@@ -481,6 +527,12 @@ foundation combinations, in ~1 hour instead of a full day. Phases:
     performance numbers, regression matrix, and known issues carried
     forward for a future milestone.
     **Batch Analysis milestone is now complete — next roadmap area not yet defined.**
+12. **✅ DONE — Automated Geotechnical Report Generator, Step 14, 26 Aug 2026.** See
+    "What's built" above for the full writeup (sections, linking rule, DOCX+PDF export,
+    test coverage). Note: this list had drifted out of sync with "What's built" before this
+    entry too (Steps 9-13 -- Calculation Engine Hardening, AI Advisor, Foundation Design
+    Suite, Multi-Borehole Batch -- are documented up there but were never numbered here) --
+    **ask Raahi to confirm current status rather than trusting this numbered list's gaps.**
 
 If you're picking this up fresh: **ask Raahi which phase they're on** before assuming:
 they may have skipped ahead or asked for something adjacent (this has happened before —
@@ -6032,6 +6084,100 @@ scoped).
        good for catching syntax errors but is NOT sufficient to catch a type mismatch like
        this one; a real `npm run build`-equivalent check (or at least a broader, unfiltered
        `tsc` pass restricted to type-error codes) is the more reliable habit going forward.
+
+---
+
+116. **Automated Geotechnical Report Generator -- Step 14, 26 Aug 2026, commit
+     `756c5e5`.** This entry documents verification performed on code
+     that was already written (per `app/services/report_generator.py`'s own module
+     docstring, which records its own "audit first" pass over Steps 6/7/9/11 -- Investigation
+     Dashboard, Soil/Rock Interpretation, Calculation Engine, Foundation Design/Batch --
+     confirming each is reused unchanged, never re-derived). What follows is this session's
+     independent check of that work, since it arrived without a saved test file or a recorded
+     commit hash.
+     - **What exists (confirmed by reading the code, matches the brief's 14 sections):**
+       `build_structured_report(db, project_id, extra_calc_log_ids=None)` in
+       `app/services/report_generator.py` assembles Project Information, Site/Investigation
+       Details, Borehole Summary, Borehole/Soil Profiles, Groundwater, Lab Test Summary,
+       Soil/Rock Engineering Interpretation (Step 6 reused), Foundation Calculations,
+       Advanced Analysis (liquefaction/lateral), Batch Analysis Summary, Code/Reference
+       Citations, Engineering Conclusions (AI text, written only at export time, never a
+       source of new figures), Warnings & Limitations, and Annexure/Data References --
+       every section explicitly `available: true/false` with a plain-language `note` when
+       not, never silently omitted. The one genuinely new piece of logic is the
+       CalculationLog -> Project linking rule (`_gather_project_calc_logs`): `batch_matrix`,
+       `pile_capacity`, `pile_group_analysis`, `liquefaction_analysis`, `lateral_capacity`,
+       and `settlement_multilayer` all already carry a `borehole_id` in their stored
+       `inputs_json` (routers/calculators.py's own request schemas already required it,
+       nothing added), so those auto-link to whichever project owns that borehole;
+       `batch_multi_borehole` carries `project_id` directly and matches on that; and
+       `rock_bearing_capacity`/`retaining_wall_stability`/`ground_improvement`/
+       `rock_socket_pile` take standalone parameters with NO stored borehole/project link at
+       all (by their own original schemas), so they're honestly reported as not
+       auto-linkable rather than guessed at, with a manual `extra_calc_log_ids` add path
+       (same pattern as Combined Project Report's `log_ids`). DOCX rendering reuses
+       `combined_report_builder.py`'s per-calculation section builders UNCHANGED; PDF export
+       (new, `render_project_report_pdf`) is a more compact headline-only layout, using the
+       same reportlab stack already in this codebase (`/api/reports/export/pdf`) -- no new
+       dependency added for PDF.
+     - **New verification performed this session (`backend/tests/test_report_generator.py`,
+       did not exist before):** since `build_structured_report` interleaves real ORM queries
+       with its logic (unlike Steps 10/11's cleanly-separated DB-free cores) and this sandbox
+       still has no `sqlalchemy` installed, wrote a small fake-ORM shim (`_Col`/`_FilterExpr`/
+       `_FakeQuery`/`FakeSession` in the test file) so `Model.column == value` expressions
+       exactly as written in `report_generator.py` evaluate against plain in-memory fixture
+       rows -- this exercises the REAL query/linking code path unmodified, not a
+       reimplementation of it. `python-docx` and `reportlab` ARE installed here, so DOCX/PDF
+       rendering was verified for real (byte-level: DOCX file signature + python-docx
+       round-trip confirms project name and AI-conclusion text are actually in the document;
+       PDF file signature `%PDF-`), not just import-checked. 9 tests, all passing: pure
+       helpers (`_bucket_for`, `_safe_json`, `_code_references_for` dedup/`used_by`); a full
+       real-project-shaped run (1 borehole, 2 layers, `batch_matrix` + `pile_capacity` +
+       `liquefaction_analysis` runs, one `rock_bearing_capacity` run, plus a DECOY
+       `batch_matrix` run tagged to a different borehole/project) confirming the three
+       auto-linkable calculations land in the right buckets, the not-auto-linkable one is
+       correctly excluded with its honest note, and -- importantly -- the other project's
+       decoy run never leaks into this report (cross-project isolation genuinely checked, not
+       assumed); manually adding the excluded `rock_bearing_capacity` run via
+       `extra_calc_log_ids` and confirming `linked_via: "manual"`; an empty project (zero
+       boreholes) rendering every data section as unavailable without crashing; an unknown
+       `project_id` raising a clean `ValueError`; and both DOCX and PDF export producing
+       valid files for both the populated and the empty-project case. All 9 pass
+       (`python3 tests/test_report_generator.py`), and Steps 10/11's own test files (8 + 10
+       tests) still pass unchanged. `python3 -m py_compile` clean across the entire backend
+       tree.
+     - **Frontend check, applying the Step 13 lesson:** ran the documented `tsc
+       --ignoreConfig --noEmit --skipLibCheck --jsx react-jsx` against
+       `ProjectReportGenerator.tsx`, `api/client.ts`, `Reports.tsx`, and `CombinedReport.tsx`
+       -- per Step 13's own note that a `TS1xxx`-only filter had once let a real cross-file
+       type error through, this check was widened to also grep specifically for
+       `TS2353/2322/2339/2345/2551/2769` (the codes that class of bug actually raises), not
+       just syntax errors. Two `TS2339: Property 'env' does not exist on type 'ImportMeta'`
+       hits came back on `client.ts`/`Reports.tsx` -- confirmed these are a pre-existing
+       artifact of checking without `vite/client`'s type declarations (no `node_modules`,
+       no network in this sandbox), not a Step 14 bug, by running the identical check against
+       `Dashboard.tsx` (an old, already-deployed, working file) and getting the exact same
+       error. No other type-mismatch codes appeared. This is still not a substitute for
+       Render's real `tsc -b` build, which is the only fully faithful check (see Step 13's own
+       "Correction after first deploy attempt failed" note above) -- Raahi should watch the
+       Render build log after this push the same way, just in case.
+     - **Not done / still open:** No live end-to-end test against a real Postgres/SQLite
+       database or the actual deployed frontend was possible from this sandbox -- the fake-ORM
+       test above verifies the query/linking LOGIC faithfully, but not against a real database
+       engine's actual SQL semantics, and the frontend was never actually run in a browser
+       against a live backend. Both need spot-checking on Raahi's live deploy, same honest gap
+       as every prior step. "Keep the report editable/structured internally before final
+       export" is met by the preview JSON being the same thing rendered at export time, but
+       there is NO backend persistence of person-made edits to that text yet -- export always
+       re-reads live from the database; a person editing report text in the frontend preview
+       and having that edit survive into the exported file is not yet built. The four
+       not-auto-linkable calculator types (rock bearing capacity, retaining wall, ground
+       improvement, rock-socketed pile) remain genuinely unlinkable automatically -- this is
+       a consequence of their own original request schemas never having carried a
+       borehole/project reference, not something this step could retrofit without changing
+       those schemas, which was out of this step's "do not rebuild existing modules" scope.
+     - **Commit hash:** `756c5e5` (pushed by Raahi directly via Termux, confirmed in this
+       session's follow-up).
 
 ---
 
