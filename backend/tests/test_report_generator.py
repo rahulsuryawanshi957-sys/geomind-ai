@@ -247,8 +247,11 @@ def build_fixture():
         # Auto-linkable via stored borehole_id, same field routers/calculators.py already saves.
         make_log(id="log-batch", calculator_type="batch_matrix",
                   inputs_json=json.dumps({"borehole_id": "bh-uuid-1", "widths_m": [2.0], "depths_m": [1.5]}),
-                  result_json=json.dumps({"combinations": [{"width_m": 2.0, "depth_m": 1.5, "recommended_sbc": 12.5,
+                  result_json=json.dumps({"successful": 1, "total": 1,
+                                          "combinations": [{"width_m": 2.0, "depth_m": 1.5, "recommended_sbc": 12.5,
                                                              "governing": "shear"}],
+                                          "critical_combination": {"width_m": 2.0, "depth_m": 1.5,
+                                                                    "recommended_sbc": 12.5, "governing": "shear"},
                                           "code_reference": {"code_name": "IS 6403", "verified_in_knowledge_base": True},
                                           "warnings": ["Founding depth is shallow relative to water table."]}),
                   created_at=datetime.datetime(2026, 1, 20)),
@@ -422,3 +425,224 @@ if __name__ == "__main__":
     test_pdf_export_produces_valid_file()
     test_docx_export_empty_project_does_not_crash()
     print("\nALL REPORT GENERATOR TESTS PASSED")
+
+
+# ===========================================================================
+# Step 15 (27 Aug 2026) -- production-readiness / presentation pass.
+# Everything above this line is Step 14's original test suite, unchanged.
+# ===========================================================================
+import re as _re
+
+
+def _docx_all_text(file_bytes: bytes) -> str:
+    import io as _io
+    from docx import Document as DocxDocument
+    doc = DocxDocument(_io.BytesIO(file_bytes))
+    parts = [p.text for p in doc.paragraphs]
+    for t in doc.tables:
+        for row in t.rows:
+            for cell in row.cells:
+                parts.append(cell.text)
+    # header/footer paragraphs too, since page numbers/report title live there
+    for section in doc.sections:
+        parts.extend(p.text for p in section.header.paragraphs)
+        parts.extend(p.text for p in section.footer.paragraphs)
+    return "\n".join(parts), doc
+
+
+def _pdf_all_text(file_bytes: bytes) -> str:
+    import io as _io
+    from pypdf import PdfReader
+    reader = PdfReader(_io.BytesIO(file_bytes))
+    return "\n".join(page.extract_text() or "" for page in reader.pages), reader
+
+
+def test_step15_cover_page_present_both_formats():
+    db, project, bh, logs = build_fixture()
+    structured = rg.build_structured_report(db, "proj-1")
+    assert structured["report_metadata"]["report_version"]
+    assert structured["report_metadata"]["disclaimer"]
+
+    docx_bytes = rg.render_project_report_docx(structured)
+    text, doc = _docx_all_text(docx_bytes)
+    assert "Riverside Bridge Approach" in text
+    assert rg.REPORT_VERSION in text
+    assert "system-compiled draft" in text  # from the disclaimer
+
+    pdf_bytes = rg.render_project_report_pdf(structured)
+    ptext, reader = _pdf_all_text(pdf_bytes)
+    assert "Riverside Bridge Approach" in ptext
+    assert "system-compiled draft" in ptext
+    print("Cover page OK -- present in both DOCX (", len(doc.paragraphs), "paragraphs ) and PDF (",
+          len(reader.pages), "pages )")
+
+
+def test_step15_page_numbers_and_header_footer():
+    db, project, bh, logs = build_fixture()
+    structured = rg.build_structured_report(db, "proj-1")
+
+    docx_bytes = rg.render_project_report_docx(structured)
+    _, doc = _docx_all_text(docx_bytes)
+    footer_text = " ".join(p.text for p in doc.sections[0].footer.paragraphs)
+    assert "RaahiGeo" in footer_text
+    header_text = " ".join(p.text for p in doc.sections[0].header.paragraphs)
+    assert "Riverside Bridge Approach" in header_text
+
+    pdf_bytes = rg.render_project_report_pdf(structured)
+    ptext, reader = _pdf_all_text(pdf_bytes)
+    assert len(reader.pages) >= 2  # cover + content, at minimum
+    # Page-number text is drawn directly on the canvas (not as flowable
+    # Paragraph text), so pypdf's extract_text() does still pick it up as
+    # long as it's real vector text (not an image) -- confirm the literal
+    # "Page X of Y" pattern appears somewhere in the extracted text.
+    assert _re.search(r"Page \d+ of \d+", ptext), "expected 'Page X of Y' footer text in PDF"
+    print("Header/footer/page-numbers OK -- PDF has", len(reader.pages), "pages, footer pattern found")
+
+
+def test_step15_section_numbering_consistent_both_formats():
+    """The real bug this step found: PDF was missing section 4 entirely.
+    This test would have caught it -- asserts sections 1-14 all appear, in
+    both formats, and specifically that section 4 (soil profiles) is really
+    a table with real layer data, not just a heading."""
+    db, project, bh, logs = build_fixture()
+    structured = rg.build_structured_report(db, "proj-1")
+
+    docx_bytes = rg.render_project_report_docx(structured)
+    docx_text, _ = _docx_all_text(docx_bytes)
+    pdf_bytes = rg.render_project_report_pdf(structured)
+    pdf_text, _ = _pdf_all_text(pdf_bytes)
+
+    for n in range(1, 15):
+        assert _re.search(rf"\b{n}\.\s", docx_text), f"DOCX missing section {n}"
+        assert _re.search(rf"\b{n}\.\s", pdf_text), f"PDF missing section {n}"
+
+    # Section 4 specifically: real layer data, not just the heading.
+    assert "Clay of intermediate plasticity" in docx_text
+    assert "Clay of intermediate plasticity" in pdf_text, "PDF section 4 (soil profiles) regression -- Step 15's fix didn't hold"
+    print("Section numbering OK -- sections 1-14 present in both formats, including the "
+          "previously-missing PDF section 4")
+
+
+def test_step15_missing_data_shows_not_available():
+    project = Project(id="proj-empty", name="New Site", client=None, location=None, project_code=None,
+                       description=None, created_at=datetime.datetime(2026, 1, 1))
+    db = FakeSession({Project: [project], BoreholeProfile: [], CalculationLog: []})
+    structured = rg.build_structured_report(db, "proj-empty")
+
+    docx_bytes = rg.render_project_report_docx(structured)
+    docx_text, _ = _docx_all_text(docx_bytes)
+    assert docx_text.count("Not Available") >= 5  # site/borehole/profiles/groundwater/lab/interp/foundation/etc
+
+    pdf_bytes = rg.render_project_report_pdf(structured)
+    pdf_text, _ = _pdf_all_text(pdf_bytes)
+    assert pdf_text.count("Not Available") >= 5
+    print("Missing-data 'Not Available' labelling OK -- DOCX:", docx_text.count("Not Available"),
+          "PDF:", pdf_text.count("Not Available"), "occurrences")
+
+
+def test_step15_long_table_and_page_break_stress():
+    """60 soil layers across 3 boreholes -- must not crash, and the table
+    header row must be marked to repeat (so it doesn't just vanish on page
+    2+ of a table this long)."""
+    many_layers_bh1 = [
+        make_layer(id=f"L{i}", from_m=float(i), to_m=float(i + 1), classification="CI" if i % 2 == 0 else "SM",
+                   cohesion_t_m2=2.0, friction_angle_deg=15.0, bulk_density_t_m3=1.8, specific_gravity=2.7,
+                   moisture_content_pct=18.0, n_value=8 + i, description=f"Layer {i} description")
+        for i in range(30)
+    ]
+    many_layers_bh2 = [
+        make_layer(id=f"M{i}", from_m=float(i), to_m=float(i + 1), classification="SM",
+                   cohesion_t_m2=0.2, friction_angle_deg=32.0, bulk_density_t_m3=1.9, specific_gravity=2.65,
+                   moisture_content_pct=10.0, n_value=15 + i, description=f"Layer B{i} description")
+        for i in range(30)
+    ]
+    bh1 = make_borehole(id="bh-1", borehole_id="BH-01", project_id="proj-long", layers=many_layers_bh1)
+    bh2 = make_borehole(id="bh-2", borehole_id="BH-02", project_id="proj-long", layers=many_layers_bh2)
+    project = Project(id="proj-long", name="Long Table Stress Test", client="Test Client", location="Test Site",
+                       project_code=None, description=None, created_at=datetime.datetime(2026, 1, 1))
+    db = FakeSession({Project: [project], BoreholeProfile: [bh1, bh2], CalculationLog: []})
+
+    structured = rg.build_structured_report(db, "proj-long")
+    assert structured["sections"]["borehole_soil_profiles"]["data"]["BH-01"]["layers"].__len__() == 30
+
+    docx_bytes = rg.render_project_report_docx(structured)
+    docx_text, doc = _docx_all_text(docx_bytes)
+    assert "Layer 29 description" in docx_text and "Layer B29 description" in docx_text
+    # Every data table (3+ columns -- borehole summary, soil profile, code
+    # refs) should have its header row marked to repeat. Plain 2-column
+    # key/value tables from _add_kv_table (client/location cover block,
+    # groundwater, lab summary) are correctly excluded -- they have no
+    # distinct header row to repeat in the first place.
+    from docx.oxml.ns import qn as _qn
+    tables_missing_repeat = 0
+    for t in doc.tables:
+        if len(t.columns) < 3:
+            continue
+        tr_pr = t.rows[0]._tr.find(_qn("w:trPr"))
+        has_header_flag = tr_pr is not None and tr_pr.find(_qn("w:tblHeader")) is not None
+        if not has_header_flag:
+            tables_missing_repeat += 1
+    assert tables_missing_repeat == 0, f"{tables_missing_repeat} DOCX table(s) missing repeat-header-row flag"
+
+    pdf_bytes = rg.render_project_report_pdf(structured)
+    pdf_text, reader = _pdf_all_text(pdf_bytes)
+    assert "Layer 29 description" in pdf_text and "Layer B29 description" in pdf_text
+    print("Long-table stress test OK -- 60 layers across 2 boreholes rendered in both formats,",
+          len(doc.tables), "DOCX tables all repeat-header-marked,", len(reader.pages), "PDF pages")
+
+
+def test_step15_calculation_results_unchanged_after_rerender():
+    """The most important regression check for this step: re-styling the
+    report must NEVER alter a calculation figure. Confirms the exact stored
+    numbers (recommended_sbc, allowable_compression_capacity_t, code names)
+    still appear byte-for-byte in the re-rendered output."""
+    db, project, bh, logs = build_fixture()
+    structured = rg.build_structured_report(db, "proj-1")
+
+    batch_log = next(l for l in logs if l.id == "log-batch")
+    pile_log = next(l for l in logs if l.id == "log-pile")
+    stored_sbc = str(json.loads(batch_log.result_json)["combinations"][0]["recommended_sbc"])
+    stored_pile_capacity = str(json.loads(pile_log.result_json)["allowable_compression_capacity_t"])
+
+    docx_bytes = rg.render_project_report_docx(structured)
+    docx_text, _ = _docx_all_text(docx_bytes)
+    pdf_bytes = rg.render_project_report_pdf(structured)
+    pdf_text, _ = _pdf_all_text(pdf_bytes)
+
+    for text, fmt in [(docx_text, "DOCX"), (pdf_text, "PDF")]:
+        assert stored_sbc in text, f"{fmt}: stored recommended_sbc {stored_sbc} not found unchanged"
+        assert stored_pile_capacity in text, f"{fmt}: stored pile capacity {stored_pile_capacity} not found unchanged"
+        assert "IS 6403" in text and "IS 2911" in text, f"{fmt}: code references changed/missing"
+    print("Calculation-results-unchanged regression check OK -- SBC", stored_sbc,
+          "and pile capacity", stored_pile_capacity, "t verified byte-identical in both formats")
+
+
+def test_step15_combined_report_builder_untouched():
+    """Preserve existing Combined Report functionality -- confirms this
+    step did not modify combined_report_builder.py at all (report_generator.py
+    imports its helpers, never redefines them) by exercising it directly the
+    same way its own pre-existing endpoint does."""
+    from app.services.combined_report_builder import build_combined_report_docx
+    entries = [{
+        "calculator_type": "pile_capacity", "created_at": "2026-01-21T00:00:00",
+        "inputs": {"diameter_m": 0.6, "pile_length_m": 12.0},
+        "result": {"allowable_compression_capacity_t": 60.0, "ultimate_compression_capacity_t": 150.0,
+                   "allowable_uplift_capacity_t": 20.0, "ultimate_uplift_capacity_t": 50.0, "code": "IS_2911"},
+    }]
+    file_bytes = build_combined_report_docx(entries, "Combined Report Test", "Riverside Bridge Approach", "Nashik", None)
+    assert file_bytes[:2] == b"PK"
+    text, _ = _docx_all_text(file_bytes)
+    assert "60.0" in text and "Single Pile Capacity" in text
+    print("Combined Report Builder OK -- untouched, still produces a valid DOCX independently")
+
+
+if __name__ == "__main__":
+    print("\n--- Step 15 tests ---")
+    test_step15_cover_page_present_both_formats()
+    test_step15_page_numbers_and_header_footer()
+    test_step15_section_numbering_consistent_both_formats()
+    test_step15_missing_data_shows_not_available()
+    test_step15_long_table_and_page_break_stress()
+    test_step15_calculation_results_unchanged_after_rerender()
+    test_step15_combined_report_builder_untouched()
+    print("\nALL STEP 15 TESTS PASSED")

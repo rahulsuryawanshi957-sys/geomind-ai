@@ -308,7 +308,7 @@ reported as not built yet rather than faked. No frontend page yet.
 
 **Automated Geotechnical Report Generator** (`GET /api/reports/project/{id}/structured`,
 `POST /api/reports/project/{id}/export`, full frontend page -- built 26 Aug 2026,
-changelog #114) — pick a Project, get ONE structured report covering all 14 sections
+changelog #116) — pick a Project, get ONE structured report covering all 14 sections
 asked for: Project Information, Site/Investigation Details, Borehole Summary,
 Borehole/Soil Profiles, Groundwater, Lab Test Summary, Soil/Rock Engineering
 Interpretation (reuses Step 6 unchanged), Foundation Calculations, Advanced Analysis
@@ -317,7 +317,11 @@ Conclusions (optional AI summary, same retrieve()+generate_report_section() patt
 Combined Project Report -- never a source of new figures), Warnings & Limitations, and
 Annexure/Data References. Every section is explicitly marked available/unavailable —
 nothing is guessed, and nothing is recalculated (every calculation figure is
-CalculationLog's own stored `result_json`, read back exactly as originally run).
+CalculationLog's own stored `result_json`, read back exactly as originally run). Made
+production-ready (cover page, page numbers/headers/footers on every page in both DOCX and
+PDF, consistent table styling, long-table page-break handling, a real PDF-was-missing-a-
+whole-section bug fixed) in Step 15, 27 Aug 2026, changelog #117 — see that entry for the
+full before/after.
 
 The one genuinely new piece of logic (see `app/services/report_generator.py`'s module
 docstring for the full audit of what's reused vs new): a CalculationLog -> Project
@@ -6178,6 +6182,104 @@ scoped).
        those schemas, which was out of this step's "do not rebuild existing modules" scope.
      - **Commit hash:** `756c5e5` (pushed by Raahi directly via Termux, confirmed in this
        session's follow-up).
+
+---
+
+117. **Report Generator made production-ready -- Step 15, 27 Aug 2026, commit
+     `<pending>`.** Presentation-only pass over Step 14's report generator -- audited
+     `app/services/report_generator.py`, `combined_report_builder.py`, and `report_builder.py`
+     first, per the brief; `build_structured_report()`'s data-gathering/linking logic is
+     UNCHANGED (one additive `report_metadata` key on its returned dict, no existing key
+     touched), and `combined_report_builder.py` was not edited at all -- Combined Project
+     Report's existing behaviour is fully preserved.
+     - **A real bug found and fixed:** the PDF export was missing an entire section the DOCX
+       export had -- "Borehole/Soil Profiles" (section 4) didn't exist in the PDF renderer at
+       all; PDF jumped straight from "3. Borehole Summary" to "5. Groundwater Information",
+       silently dropping the per-layer soil/rock profile table. Fixed by adding the equivalent
+       table to `render_project_report_pdf`; both formats now cover the identical 14 sections
+       in the identical order (caught by a new automated test, not manual inspection --
+       `test_step15_section_numbering_consistent_both_formats`, which regex-checks sections
+       1-14 literally appear in extracted text from both formats and specifically that real
+       layer data from section 4 is present in the PDF).
+     - **Cover page (both formats, previously absent from both):** report title, project name,
+       client/location/project code, report version + generated-date, and a standing
+       disclaimer that this is a system-compiled draft requiring engineer verification.
+     - **Running header + footer with live page numbers (both formats, previously absent from
+       both):** DOCX uses a real Word `PAGE`/`NUMPAGES` field (updates automatically, survives
+       edits) via raw OOXML injection (`w:fldChar`/`w:instrText` -- python-docx has no public
+       API for this); PDF uses the standard reportlab "deferred `NumberedCanvas`" pattern
+       (total page count isn't known until the whole document is laid out, so each page's
+       footer draw is deferred and only actually written once the final count is known).
+     - **One shared brand colour** (`#3730a3`, reused from the PDF's existing indigo) now
+       shades DOCX table header rows too, replacing the generic default "Light Grid Accent 1"
+       Word style -- tables built directly in `report_generator.py` (Borehole Summary, Soil
+       Profiles, Code References) all go through one new `_new_docx_table()` helper so this
+       (and repeat-header-row, below) is applied uniformly instead of ad hoc per table.
+       Documented limitation: tables built via REUSED `combined_report_builder.py` helpers
+       (e.g. the Batch Analysis results table inside a Foundation/Advanced/Batch entry) keep
+       their original "Light Grid Accent 1" style, since that file was deliberately not
+       touched -- a small, known visual inconsistency, not a bug, traded for zero risk to
+       Combined Report's existing output.
+     - **Long-table handling:** every DOCX table's header row is now marked `w:tblHeader` (repeat
+       on every page it spans) -- previously not set anywhere, so a borehole with many layers or
+       a large Batch Analysis result set lost its column headings on page 2+. PDF tables already
+       used `repeatRows=1`; confirmed (not just assumed) this actually still applies to the
+       newly-added section-4 table too. Stress-tested with 60 soil layers across 2 boreholes in
+       both formats -- no crash, headers correctly repeat-marked, real layer text present on
+       both formats' output.
+     - **Explicit page breaks** before "8. Foundation Calculations and Results" and
+       "14. Annexure / Data References" in both formats (previously none anywhere) -- these are
+       typically the longest sections and no longer start mid-page after whatever the prior
+       section happened to end on.
+     - **Consistent "Not Available" labelling:** every unavailable section now leads with a
+       bolded "Not Available -- " marker ahead of the existing plain-language note (the note
+       text itself is unchanged) in both formats -- scannable at a glance without losing the
+       specific reason.
+     - **Testing (`backend/tests/test_report_generator.py`, extended -- Step 14's original 9
+       tests untouched and still passing):** 7 new tests, all passing. Cover page present in
+       both formats (checked via DOCX paragraph/table/header/footer text extraction and real
+       PDF text extraction via `pypdf`, not just "did it not crash"). Page numbers: DOCX footer
+       field present, PDF footer text matches `Page \d+ of \d+` via regex against
+       `pypdf`-extracted text (confirms the reportlab canvas trick actually produced real,
+       extractable vector text, not an image). Section numbering 1-14 present in both formats
+       (this is the test that would have caught the PDF section-4 bug, and does catch a
+       deliberately-reintroduced version of it if the fix ever regresses). Missing-data project
+       shows >=5 "Not Available" occurrences in both formats. 60-layer stress test across 2
+       boreholes in both formats, plus explicit repeat-header-row verification via OOXML
+       inspection. **Most important regression check:** re-rendered the same fixture from Step
+       14 and confirmed the exact stored `recommended_sbc` (12.5 t/m2) and
+       `allowable_compression_capacity_t` (60.0 t) figures, plus both code names (IS 6403,
+       IS 2911), appear byte-for-byte unchanged in both newly-restyled formats -- proving this
+       presentation pass altered zero calculation figures. A separate test calls
+       `combined_report_builder.build_combined_report_docx` directly (independent of
+       `report_generator.py`) to confirm Combined Project Report still produces a valid,
+       correct DOCX untouched. All 16 tests pass (`python3 tests/test_report_generator.py`);
+       `python3 -m py_compile` clean across the entire backend tree; Steps 10/11's own test
+       files (8 + 10 tests) still pass unchanged.
+     - **A real fixture bug found and fixed during this session's own test-writing (not a
+       product bug):** the Step 14 test fixture's `log-batch` result_json was missing
+       `successful`/`total`/`critical_combination` keys that a real `run_batch_matrix` result
+       always has -- `combined_report_builder.py`'s own `_headline()` function (reused
+       unchanged) silently rendered "None/None combinations -- critical Nonem x Nonem = None
+       t/m2" instead of the real 12.5 t/m2 figure with a fixture that didn't match a real
+       result's shape. Fixed the TEST fixture to match a real `run_batch_matrix` output shape;
+       no product code was at fault.
+     - **Not done / still open:** No live end-to-end test against a real database, a real
+       Word/Acrobat viewer, or the actual deployed frontend was possible from this sandbox --
+       same honest gap as Steps 10/11/14. The PDF page-number regex check confirms real
+       extractable text exists and matches the expected pattern, which is strong evidence the
+       footer renders correctly, but is not the same as visually confirming pagination in
+       Acrobat -- Raahi should open both exported files at least once after this deploys.
+       Frontend (`ProjectReportGenerator.tsx`) was NOT modified in this step -- it already
+       consumes `structured.sections` via a fixed key list (confirmed by reading the component
+       before deciding this), so the new additive `report_metadata` key doesn't affect it, but
+       showing the report version/disclaimer in the in-app preview (not just the exported file)
+       would be a natural follow-up. Tables reused from `combined_report_builder.py` keep the
+       old "Light Grid Accent 1" style rather than the new brand colour (documented above) --
+       resolving that fully would mean editing `combined_report_builder.py`, which this step
+       deliberately avoided per "preserve existing Combined Report functionality."
+     - **Commit hash pending:** confirm with Raahi whether this has been pushed (in which case
+       just the hash needs recording here) or still needs the zip+Termux push workflow.
 
 ---
 

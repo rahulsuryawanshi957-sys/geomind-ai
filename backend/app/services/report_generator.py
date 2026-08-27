@@ -62,6 +62,54 @@ HARD RULES (per the Step 14 brief):
     of the OTHER sections' already-real numbers (same pattern already used
     by Combined Project Report) -- it is always clearly labelled as
     AI-generated and never treated as a source of new figures.
+
+STEP 15 (27 Aug 2026) -- PRESENTATION / PRODUCTION-READINESS PASS.
+Audited first: build_structured_report()'s section assembly and linking
+rule (Step 14's own genuinely-new logic) are UNCHANGED by this pass --
+zero edits to that function's data-gathering or linking behaviour, only one
+additive `report_metadata` key on its returned dict (version/date/
+disclaimer strings, for the cover page -- nothing that changes any existing
+key or value). combined_report_builder.py is NOT touched at all (Combined
+Project Report's existing behaviour is fully preserved, per the brief).
+What changed is purely how the SAME structured data is laid out on the
+page:
+  - A real bug found and fixed during this audit: the PDF renderer was
+    MISSING an entire section the DOCX renderer had -- "Borehole/Soil
+    Profiles" (previously DOCX section 4) didn't exist in the PDF at all;
+    PDF jumped straight from "3. Borehole Summary" to "5. Groundwater
+    Information", silently skipping the per-layer soil/rock profile table.
+    Fixed by adding the equivalent table to the PDF renderer -- both formats
+    now cover the identical 14 sections in the identical order.
+  - Cover page (both formats): report title, project name, client/location/
+    project code, a report version + generated-date line, and a standing
+    disclaimer that this is a system-compiled draft requiring engineer
+    verification -- previously neither format had one at all.
+  - Running header + footer with page numbers on every page (both formats)
+    -- previously neither format had pagination at all, which is a real
+    problem for a multi-page geotechnical report meant to be printed/
+    referenced by page.
+  - A single shared brand colour (the PDF's existing indigo, `#3730a3`) now
+    also shades DOCX table header rows, replacing the generic default
+    "Light Grid Accent 1" Word style, so the two formats read as the same
+    document family instead of visibly different tools.
+  - Every DOCX table now has its header row marked to repeat on each new
+    page (`w:tblHeader`, previously not set anywhere) -- long tables (a
+    borehole with many layers, a large Batch Analysis result set) no longer
+    lose their column headings when they span pages. PDF tables already
+    used `repeatRows=1`; unchanged, now confirmed to actually apply to
+    every table including the newly-added soil-profile one.
+  - Explicit page breaks before "Foundation Calculations" and "Annexure /
+    Data References" in both formats, so those (often the longest)
+    sections start cleanly rather than straddling whatever page the prior
+    section happened to end on.
+  - Every "not available" section now leads with a consistent, bolded
+    "Not Available -- " marker ahead of the existing plain-language note
+    (the note text itself is unchanged) -- scannable at a glance without
+    losing the specific reason.
+None of this touches a single calculation figure, code reference, or the
+linking rule -- see backend/tests/test_report_generator.py's Step 15
+additions for the explicit regression check that every stored number
+appears byte-for-byte unchanged in both re-rendered formats.
 """
 from __future__ import annotations
 
@@ -70,12 +118,16 @@ import json
 from datetime import datetime
 
 from docx import Document as DocxDocument
-from docx.shared import Pt
+from docx.shared import Pt, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml.ns import qn
+from docx.oxml import OxmlElement
 from reportlab.lib.pagesizes import A4
 from reportlab.lib import colors
-from reportlab.lib.styles import getSampleStyleSheet
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.enums import TA_CENTER
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak, PageBreak
+from reportlab.pdfgen import canvas as _rl_canvas
 
 from app.services.investigation_dashboard import build_investigation_dashboard
 from app.services.soil_rock_interpretation import interpret_borehole, _is_rock_layer
@@ -83,6 +135,153 @@ from app.services.combined_report_builder import (
     CALC_TYPE_TITLES, _SECTION_BUILDERS, _add_generic_section, _add_kv_table,
     _add_warnings, _headline,
 )
+
+# ---------------------------------------------------------------------------
+# Step 15 (27 Aug 2026) -- shared presentation constants/helpers. A single
+# brand colour used to shade table header rows in BOTH formats (previously
+# DOCX used Word's generic "Light Grid Accent 1" style and PDF used its own
+# indigo -- unified here so the two exports read as one document family).
+# Reuses the PDF's existing colour rather than inventing a new one.
+# ---------------------------------------------------------------------------
+BRAND_HEX = "3730a3"
+REPORT_VERSION = "v1.0 (auto-generated)"
+REPORT_DISCLAIMER = (
+    "This is a system-compiled draft report, assembled from data already stored in RaahiGeo. "
+    "It has not been reviewed or certified by a licensed geotechnical engineer. Every figure "
+    "must be independently verified, and every section marked \"Not Available\" or flagged with "
+    "a warning below must be resolved, before this report is used in a submitted design."
+)
+
+
+def _shade_cell(cell, hex_color: str = BRAND_HEX):
+    """Sets a table cell's background fill colour via raw OOXML (python-docx
+    has no public API for cell shading)."""
+    tc_pr = cell._tc.get_or_add_tcPr()
+    shd = OxmlElement("w:shd")
+    shd.set(qn("w:val"), "clear")
+    shd.set(qn("w:color"), "auto")
+    shd.set(qn("w:fill"), hex_color)
+    tc_pr.append(shd)
+
+
+def _style_header_row(table, hex_color: str = BRAND_HEX):
+    """Shades a table's first row with the brand colour and makes its text
+    white/bold, matching the PDF header row style. Purely cosmetic -- never
+    touches cell text/content."""
+    for cell in table.rows[0].cells:
+        _shade_cell(cell, hex_color)
+        for p in cell.paragraphs:
+            for run in p.runs or [p.add_run("")]:
+                run.font.bold = True
+                run.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+
+
+def _repeat_header_row(table):
+    """Marks a table's first row to repeat on every page it spans (`w:tblHeader`)
+    -- Word does not do this by default, so a long borehole/batch table
+    previously lost its column headings on page 2+."""
+    tr_pr = table.rows[0]._tr.get_or_add_trPr()
+    tbl_header = OxmlElement("w:tblHeader")
+    tbl_header.set(qn("w:val"), "true")
+    tr_pr.append(tbl_header)
+
+
+def _new_docx_table(doc, headers: list[str]):
+    """Every new table in this module goes through here so header shading +
+    repeat-on-page-break are applied uniformly, instead of being set (or
+    forgotten) ad hoc at each call site."""
+    table = doc.add_table(rows=1, cols=len(headers))
+    table.style = "Table Grid"
+    for i, h in enumerate(headers):
+        table.rows[0].cells[i].text = h
+    _style_header_row(table)
+    _repeat_header_row(table)
+    return table
+
+
+def _not_available_docx(doc, note: str):
+    p = doc.add_paragraph()
+    p.add_run("Not Available -- ").bold = True
+    p.add_run(note or "No data recorded for this section.")
+
+
+def _add_page_number_field(paragraph):
+    """Inserts a live Word PAGE field (updates automatically, incl. after
+    edits) rather than a static number -- e.g. 'Page ' + <PAGE field> +
+    ' of ' + <NUMPAGES field>."""
+    def _field(code: str):
+        run = paragraph.add_run()
+        fld_begin = OxmlElement("w:fldChar"); fld_begin.set(qn("w:fldCharType"), "begin")
+        instr = OxmlElement("w:instrText"); instr.set(qn("xml:space"), "preserve"); instr.text = code
+        fld_end = OxmlElement("w:fldChar"); fld_end.set(qn("w:fldCharType"), "end")
+        run._r.append(fld_begin); run._r.append(instr); run._r.append(fld_end)
+
+    paragraph.add_run("Page ")
+    _field("PAGE")
+    paragraph.add_run(" of ")
+    _field("NUMPAGES")
+
+
+def _setup_header_footer_docx(doc, project_name: str):
+    """Running header (report title + project name) and footer (page
+    number + confidentiality line) on every page. Word sections default to
+    'link to previous', so setting this on the first section covers the
+    whole single-section document this module produces."""
+    section = doc.sections[0]
+    header_p = section.header.paragraphs[0]
+    header_p.text = f"Geotechnical Investigation & Design Report -- {project_name}"
+    header_p.runs[0].font.size = Pt(8)
+    header_p.runs[0].font.italic = True
+    header_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    footer_p = section.footer.paragraphs[0]
+    footer_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = footer_p.add_run(f"RaahiGeo -- {REPORT_VERSION}  |  ")
+    run.font.size = Pt(8)
+    _add_page_number_field(footer_p)
+    for run in footer_p.runs:
+        run.font.size = Pt(8)
+
+
+def _add_cover_page_docx(doc, structured: dict):
+    p = structured["sections"]["project_information"]["data"]
+    meta = structured.get("report_metadata", {})
+
+    for _ in range(4):
+        doc.add_paragraph()
+    title = doc.add_heading("Geotechnical Investigation & Design Report", level=0)
+    title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+    name_p = doc.add_paragraph()
+    name_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    name_run = name_p.add_run(structured["project_name"])
+    name_run.font.size = Pt(20)
+    name_run.font.bold = True
+    name_run.font.color.rgb = RGBColor.from_string(BRAND_HEX)
+
+    doc.add_paragraph()
+    _add_kv_table(doc, [
+        ("Client", p.get("client")), ("Location", p.get("location")),
+        ("Project code", p.get("project_code")),
+    ])
+    # (deliberately left as a plain 2-col key/value table, no header row --
+    # this is a label/value pair block, not a data table with a header to shade.)
+
+    doc.add_paragraph()
+    for _ in range(3):
+        doc.add_paragraph()
+    version_p = doc.add_paragraph(f"Report version: {meta.get('report_version', REPORT_VERSION)}")
+    version_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    date_p = doc.add_paragraph(f"Generated: {structured['generated_at']}")
+    date_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    doc.add_paragraph()
+    disclaimer_p = doc.add_paragraph(meta.get("disclaimer", REPORT_DISCLAIMER))
+    disclaimer_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    for run in disclaimer_p.runs:
+        run.font.size = Pt(8)
+        run.font.italic = True
+
+    doc.add_page_break()
 
 # ---------------------------------------------------------------------------
 # Calculator-type buckets -- "Foundation calculations", "Advanced analysis",
@@ -398,6 +597,14 @@ def build_structured_report(db, project_id: str, extra_calc_log_ids: list[str] |
         "project_id": project.id,
         "project_name": project.name,
         "generated_at": datetime.utcnow().isoformat(),
+        # Step 15 (27 Aug 2026) -- additive only; does not change any
+        # existing key/value above. Used for the cover page + footer in
+        # both export formats, and available in the preview response too
+        # so the frontend can show the same version/disclaimer before export.
+        "report_metadata": {
+            "report_version": REPORT_VERSION,
+            "disclaimer": REPORT_DISCLAIMER,
+        },
         "sections": sections,
     }
 
@@ -426,15 +633,8 @@ def render_project_report_docx(structured: dict, ai_conclusion: str | None = Non
     doc = DocxDocument()
     s = structured["sections"]
 
-    t = doc.add_heading("Geotechnical Investigation & Design Report", level=0)
-    t.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    sub = doc.add_paragraph(structured["project_name"])
-    sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    sub.runs[0].bold = True
-    gen = doc.add_paragraph(f"Generated by RaahiGeo on {structured['generated_at']}")
-    gen.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    gen.runs[0].font.size = Pt(8)
-    gen.runs[0].font.italic = True
+    _setup_header_footer_docx(doc, structured["project_name"])
+    _add_cover_page_docx(doc, structured)
 
     # 1. Project information
     doc.add_heading("1. Project Information", level=1)
@@ -456,16 +656,13 @@ def render_project_report_docx(structured: dict, ai_conclusion: str | None = Non
             ("Rock layers", si["data"]["layer_summary"]["rock_layers"]),
         ])
     else:
-        doc.add_paragraph(si["note"])
+        _not_available_docx(doc, si["note"])
 
     # 3. Borehole summary
     doc.add_heading("3. Borehole Summary", level=1)
     bs = s["borehole_summary"]
     if bs["available"]:
-        table = doc.add_table(rows=1, cols=7)
-        table.style = "Light Grid Accent 1"
-        for i, h in enumerate(["Borehole", "Easting", "Northing", "RL (m)", "Date of boring", "Water table (m)", "Max depth (m)"]):
-            table.rows[0].cells[i].text = h
+        table = _new_docx_table(doc, ["Borehole", "Easting", "Northing", "RL (m)", "Date of boring", "Water table (m)", "Max depth (m)"])
         for b in bs["data"]:
             row = table.add_row().cells
             row[0].text = str(b["borehole_id"])
@@ -476,7 +673,7 @@ def render_project_report_docx(structured: dict, ai_conclusion: str | None = Non
             row[5].text = str(b["water_table_depth_m"] if b["water_table_depth_m"] is not None else "not recorded")
             row[6].text = str(b["max_depth_m"] if b["max_depth_m"] is not None else "-")
     else:
-        doc.add_paragraph(bs["note"])
+        _not_available_docx(doc, bs["note"])
 
     # 4. Borehole / soil profiles
     doc.add_heading("4. Borehole / Soil Profiles", level=1)
@@ -487,10 +684,7 @@ def render_project_report_docx(structured: dict, ai_conclusion: str | None = Non
             if not prof["layers"]:
                 doc.add_paragraph("No layers recorded for this borehole.")
                 continue
-            table = doc.add_table(rows=1, cols=6)
-            table.style = "Light Grid Accent 1"
-            for i, h in enumerate(["Depth (m)", "Description", "Classification", "N-value", "Sample", "Rock/UCS/RQD"]):
-                table.rows[0].cells[i].text = h
+            table = _new_docx_table(doc, ["Depth (m)", "Description", "Classification", "N-value", "Sample", "Rock/UCS/RQD"])
             for l in prof["layers"]:
                 row = table.add_row().cells
                 row[0].text = f"{l['from_m']}-{l['to_m']}"
@@ -503,7 +697,7 @@ def render_project_report_docx(structured: dict, ai_conclusion: str | None = Non
                 else:
                     row[5].text = "-"
     else:
-        doc.add_paragraph(bp["note"])
+        _not_available_docx(doc, bp["note"])
 
     # 5. Groundwater
     doc.add_heading("5. Groundwater Information", level=1)
@@ -514,7 +708,7 @@ def render_project_report_docx(structured: dict, ai_conclusion: str | None = Non
         if missing:
             doc.add_paragraph(f"Water table depth not recorded for: {', '.join(missing)}").runs[0].italic = True
     else:
-        doc.add_paragraph(gw["note"])
+        _not_available_docx(doc, gw["note"])
 
     # 6. Laboratory test summary
     doc.add_heading("6. Laboratory Test Summary", level=1)
@@ -522,7 +716,7 @@ def render_project_report_docx(structured: dict, ai_conclusion: str | None = Non
     if lab["available"]:
         _add_kv_table(doc, [(v["label"], f"{v['layers_with_data']}/{v['total_layers']} layers") for v in lab["data"].values()])
     else:
-        doc.add_paragraph(lab["note"])
+        _not_available_docx(doc, lab["note"])
 
     # 7. Soil / rock engineering interpretation
     doc.add_heading("7. Soil / Rock Engineering Interpretation", level=1)
@@ -538,15 +732,17 @@ def render_project_report_docx(structured: dict, ai_conclusion: str | None = Non
                     f"stored data for a full interpretation (see Warnings & Limitations)."
                 ).runs[0].italic = True
     else:
-        doc.add_paragraph(interp["note"])
+        _not_available_docx(doc, interp["note"])
 
-    # 8. Foundation calculations and results
+    # 8. Foundation calculations and results -- own page: usually the
+    # longest section, shouldn't start mid-page after Interpretation.
+    doc.add_page_break()
     doc.add_heading("8. Foundation Calculations and Results", level=1)
     fc = s["foundation_calculations"]
     if fc["available"]:
         _add_calc_entries_docx(doc, fc["items"])
     else:
-        doc.add_paragraph(fc["note"])
+        _not_available_docx(doc, fc["note"])
 
     # 9. Advanced analysis results
     doc.add_heading("9. Advanced Analysis Results", level=1)
@@ -554,7 +750,7 @@ def render_project_report_docx(structured: dict, ai_conclusion: str | None = Non
     if aa["available"]:
         _add_calc_entries_docx(doc, aa["items"])
     else:
-        doc.add_paragraph(aa["note"])
+        _not_available_docx(doc, aa["note"])
 
     # 10. Batch analysis summary
     doc.add_heading("10. Batch Analysis Summary", level=1)
@@ -565,23 +761,20 @@ def render_project_report_docx(structured: dict, ai_conclusion: str | None = Non
             doc.add_paragraph(_headline(e["calculator_type"], e["result"]))
         _add_calc_entries_docx(doc, ba["items"])
     else:
-        doc.add_paragraph(ba["note"])
+        _not_available_docx(doc, ba["note"])
 
     # 11. Code / reference citations
     doc.add_heading("11. Code / Reference Citations", level=1)
     cr = s["code_references"]
     if cr["available"]:
-        table = doc.add_table(rows=1, cols=3)
-        table.style = "Light Grid Accent 1"
-        for i, h in enumerate(["Code", "Verified in Knowledge Base", "Used by"]):
-            table.rows[0].cells[i].text = h
+        table = _new_docx_table(doc, ["Code", "Verified in Knowledge Base", "Used by"])
         for r in cr["data"]:
             row = table.add_row().cells
             row[0].text = str(r["code_name"])
             row[1].text = "Yes" + (f" ({r.get('matched_document')})" if r.get("matched_document") else "") if r["verified_in_knowledge_base"] else "No -- not found in Code Knowledge Base"
             row[2].text = ", ".join(sorted(set(r["used_by"])))
     else:
-        doc.add_paragraph(cr["note"])
+        _not_available_docx(doc, cr["note"])
 
     # 12. Engineering conclusions
     doc.add_heading("12. Engineering Conclusions", level=1)
@@ -616,7 +809,8 @@ def render_project_report_docx(structured: dict, ai_conclusion: str | None = Non
     if not any([w["data_quality_warnings"], w["calculation_warnings"], w["layers_with_insufficient_interpretation_data"], w["calculator_types_not_auto_linkable"]]):
         doc.add_paragraph("No warnings recorded for the data included in this report.")
 
-    # 14. Annexure / data references
+    # 14. Annexure / data references -- own page, same reasoning as section 8.
+    doc.add_page_break()
     doc.add_heading("14. Annexure / Data References", level=1)
     ann = s["annexure"]["data"]
     if ann["boreholes"]:
@@ -655,7 +849,7 @@ def render_project_report_docx(structured: dict, ai_conclusion: str | None = Non
 def _pdf_table(rows: list[list[str]], col_widths=None) -> Table:
     t = Table(rows, colWidths=col_widths, repeatRows=1)
     t.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#3730a3")),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(f"#{BRAND_HEX}")),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
         ("FONTSIZE", (0, 0), (-1, -1), 7.5),
         ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
@@ -664,17 +858,59 @@ def _pdf_table(rows: list[list[str]], col_widths=None) -> Table:
     return t
 
 
+class _NumberedCanvas(_rl_canvas.Canvas):
+    """Standard reportlab pattern for a 'Page X of Y' footer -- the total
+    page count isn't known until the whole document has been laid out, so
+    each page's drawing is deferred (saved) and only actually written once
+    save() is called with the final count. Also draws the running header."""
+    def __init__(self, *args, **kwargs):
+        self._report_title = kwargs.pop("report_title", "")
+        _rl_canvas.Canvas.__init__(self, *args, **kwargs)
+        self._saved_page_states = []
+
+    def showPage(self):
+        self._saved_page_states.append(dict(self.__dict__))
+        self._startPage()
+
+    def save(self):
+        total = len(self._saved_page_states)
+        for state in self._saved_page_states:
+            self.__dict__.update(state)
+            self._draw_header_footer(total)
+            _rl_canvas.Canvas.showPage(self)
+        _rl_canvas.Canvas.save(self)
+
+    def _draw_header_footer(self, total_pages):
+        width, height = A4
+        self.setFont("Helvetica-Oblique", 7.5)
+        self.setFillColor(colors.HexColor("#6b7280"))
+        self.drawCentredString(width / 2, height - 20, self._report_title)
+        self.setFont("Helvetica", 7.5)
+        self.drawString(40, 20, f"RaahiGeo -- {REPORT_VERSION}")
+        self.drawRightString(width - 40, 20, f"Page {self._pageNumber} of {total_pages}")
+
+
+def _pdf_not_available(body_fn, note: str):
+    body_fn(f"<b>Not Available --</b> {note or 'No data recorded for this section.'}")
+
+
+def ParagraphStyle_CoverProjectName(styles) -> ParagraphStyle:
+    """Large, centred, brand-coloured project name for the PDF cover page --
+    named to read clearly at its one call site rather than a bare inline
+    ParagraphStyle(...)."""
+    return ParagraphStyle(
+        "CoverProjectName", parent=styles["Title"], fontSize=20,
+        textColor=colors.HexColor(f"#{BRAND_HEX}"), alignment=TA_CENTER, spaceAfter=6,
+    )
+
+
 def render_project_report_pdf(structured: dict, ai_conclusion: str | None = None) -> bytes:
     s = structured["sections"]
+    meta = structured.get("report_metadata", {})
     styles = getSampleStyleSheet()
     buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4)
-    story = [
-        Paragraph("Geotechnical Investigation & Design Report", styles["Title"]),
-        Paragraph(structured["project_name"], styles["Heading3"]),
-        Paragraph(f"Generated by RaahiGeo on {structured['generated_at']}", styles["Italic"]),
-        Spacer(1, 12),
-    ]
+    report_title = f"Geotechnical Investigation & Design Report -- {structured['project_name']}"
+    doc = SimpleDocTemplate(buf, pagesize=A4, topMargin=48, bottomMargin=40)
 
     def heading(text):
         story.append(Paragraph(text, styles["Heading2"]))
@@ -682,7 +918,26 @@ def render_project_report_pdf(structured: dict, ai_conclusion: str | None = None
     def body(text):
         story.append(Paragraph(text, styles["BodyText"]))
 
+    # --- Cover page ---
     p = s["project_information"]["data"]
+    story = [
+        Spacer(1, 120),
+        Paragraph("Geotechnical Investigation & Design Report", styles["Title"]),
+        Spacer(1, 20),
+        Paragraph(structured["project_name"], ParagraphStyle_CoverProjectName(styles)),
+        Spacer(1, 16),
+    ]
+    for label, val in [("Client", p.get("client")), ("Location", p.get("location")), ("Project code", p.get("project_code"))]:
+        if val:
+            story.append(Paragraph(f"<b>{label}:</b> {val}", styles["Normal"]))
+    story.append(Spacer(1, 40))
+    story.append(Paragraph(f"Report version: {meta.get('report_version', REPORT_VERSION)}", styles["Normal"]))
+    story.append(Paragraph(f"Generated: {structured['generated_at']}", styles["Normal"]))
+    story.append(Spacer(1, 30))
+    story.append(Paragraph(meta.get("disclaimer", REPORT_DISCLAIMER), styles["Italic"]))
+    story.append(PageBreak())
+
+    # 1. Project information
     heading("1. Project Information")
     for label, val in [("Client", p.get("client")), ("Location", p.get("location")), ("Project code", p.get("project_code")), ("Description", p.get("description"))]:
         if val:
@@ -690,7 +945,11 @@ def render_project_report_pdf(structured: dict, ai_conclusion: str | None = None
 
     heading("2. Site / Investigation Details")
     si = s["site_investigation_details"]
-    body(f"Total boreholes: {si['data']['total_boreholes']}, total layers: {si['data']['layer_summary']['total_layers']}" if si["available"] else si["note"])
+    if si["available"]:
+        body(f"Total boreholes: {si['data']['total_boreholes']}, total layers: {si['data']['layer_summary']['total_layers']} "
+             f"({si['data']['layer_summary']['soil_layers']} soil, {si['data']['layer_summary']['rock_layers']} rock)")
+    else:
+        _pdf_not_available(body, si["note"])
 
     heading("3. Borehole Summary")
     bs = s["borehole_summary"]
@@ -702,15 +961,46 @@ def render_project_report_pdf(structured: dict, ai_conclusion: str | None = None
                          str(b["max_depth_m"] or "-")])
         story.append(_pdf_table(rows))
     else:
-        body(bs["note"])
+        _pdf_not_available(body, bs["note"])
+
+    # 4. Borehole / soil profiles -- Step 15: this entire section was
+    # previously MISSING from the PDF export (present in DOCX only). Added
+    # here so both formats cover the same 14 sections.
+    heading("4. Borehole / Soil Profiles")
+    bp = s["borehole_soil_profiles"]
+    if bp["available"]:
+        for bh_id, prof in bp["data"].items():
+            story.append(Paragraph(f"Borehole {bh_id}", styles["Heading3"]))
+            if not prof["layers"]:
+                body("No layers recorded for this borehole.")
+                continue
+            rows = [["Depth (m)", "Description", "Classification", "N-value", "Sample", "Rock/UCS/RQD"]]
+            for l in prof["layers"]:
+                if l["is_rock"]:
+                    rock_col = f"{l['rock_type'] or ''} RQD={l['rqd_pct'] or '-'}% UCS={l['ucs_kg_cm2'] or '-'}kg/cm2"
+                else:
+                    rock_col = "-"
+                rows.append([
+                    f"{l['from_m']}-{l['to_m']}", str(l["description"] or "-"), str(l["classification"] or "-"),
+                    str(l["n_value"] if l["n_value"] is not None else "-"), str(l["sample_id"] or "-"), rock_col,
+                ])
+            story.append(_pdf_table(rows))
+    else:
+        _pdf_not_available(body, bp["note"])
 
     heading("5. Groundwater Information")
     gw = s["groundwater"]
-    body(", ".join(f"{r['borehole_id']}: {r['water_table_depth_m']}m" if r["water_table_depth_m"] is not None else f"{r['borehole_id']}: not recorded" for r in gw["data"]["per_borehole"]) if gw["available"] else gw["note"])
+    if gw["available"]:
+        body(", ".join(f"{r['borehole_id']}: {r['water_table_depth_m']}m" if r["water_table_depth_m"] is not None else f"{r['borehole_id']}: not recorded" for r in gw["data"]["per_borehole"]))
+    else:
+        _pdf_not_available(body, gw["note"])
 
     heading("6. Laboratory Test Summary")
     lab = s["lab_test_summary"]
-    body(", ".join(f"{v['label']}: {v['layers_with_data']}/{v['total_layers']}" for v in lab["data"].values()) if lab["available"] else lab["note"])
+    if lab["available"]:
+        body(", ".join(f"{v['label']}: {v['layers_with_data']}/{v['total_layers']}" for v in lab["data"].values()))
+    else:
+        _pdf_not_available(body, lab["note"])
 
     heading("7. Soil / Rock Engineering Interpretation")
     interp = s["engineering_interpretation"]
@@ -720,8 +1010,11 @@ def render_project_report_pdf(structured: dict, ai_conclusion: str | None = None
             for line in data["layer_summaries"]:
                 body(f"- {line}")
     else:
-        body(interp["note"])
+        _pdf_not_available(body, interp["note"])
 
+    # 8. Foundation Calculations -- own page, same reasoning as the DOCX
+    # renderer (usually the longest section).
+    story.append(PageBreak())
     for title, key in [("8. Foundation Calculations and Results", "foundation_calculations"),
                         ("9. Advanced Analysis Results", "advanced_analysis"),
                         ("10. Batch Analysis Summary", "batch_analysis_summary")]:
@@ -731,7 +1024,7 @@ def render_project_report_pdf(structured: dict, ai_conclusion: str | None = None
             for e in sec["items"]:
                 body(f"<b>{CALC_TYPE_TITLES.get(e['calculator_type'], e['calculator_type'])}</b> ({e.get('created_at') or 'unknown'}, id {e['id']}): {_headline(e['calculator_type'], e['result'])}")
         else:
-            body(sec["note"])
+            _pdf_not_available(body, sec["note"])
 
     heading("11. Code / Reference Citations")
     cr = s["code_references"]
@@ -740,7 +1033,7 @@ def render_project_report_pdf(structured: dict, ai_conclusion: str | None = None
             status = "verified in Knowledge Base" if r["verified_in_knowledge_base"] else "NOT found in Knowledge Base"
             body(f"{r['code_name']} -- {status} -- used by: {', '.join(sorted(set(r['used_by'])))}")
     else:
-        body(cr["note"])
+        _pdf_not_available(body, cr["note"])
 
     heading("12. Engineering Conclusions")
     if ai_conclusion:
@@ -767,11 +1060,17 @@ def render_project_report_pdf(structured: dict, ai_conclusion: str | None = None
     if not any_warning:
         body("No warnings recorded for the data included in this report.")
 
+    # 14. Annexure -- own page, same reasoning as section 8.
+    story.append(PageBreak())
     heading("14. Annexure / Data References")
     ann = s["annexure"]["data"]
     for b in ann["boreholes"]:
         body(f"{b['borehole_id']}: {b['source_filename'] or 'filename not recorded'}")
     body(f"Calculation log IDs included ({len(ann['calculation_log_ids_included'])}): " + (", ".join(ann["calculation_log_ids_included"]) or "none"))
+    if ann["documents_referenced"]:
+        body("<b>Code Knowledge Base documents referenced:</b>")
+        for d in ann["documents_referenced"]:
+            body(f"- {d['code_name']}: {d['matched_document']}")
 
     story.append(Spacer(1, 10))
     story.append(Paragraph(
@@ -779,6 +1078,9 @@ def render_project_report_pdf(structured: dict, ai_conclusion: str | None = None
         styles["Italic"],
     ))
 
-    doc.build(story)
+    doc.build(
+        story,
+        canvasmaker=lambda *a, **kw: _NumberedCanvas(*a, report_title=report_title, **kw),
+    )
     buf.seek(0)
     return buf.read()
