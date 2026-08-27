@@ -6186,7 +6186,7 @@ scoped).
 ---
 
 117. **Report Generator made production-ready -- Step 15, 27 Aug 2026, commit
-     `<pending>`.** Presentation-only pass over Step 14's report generator -- audited
+     `18a8021`.** Presentation-only pass over Step 14's report generator -- audited
      `app/services/report_generator.py`, `combined_report_builder.py`, and `report_builder.py`
      first, per the brief; `build_structured_report()`'s data-gathering/linking logic is
      UNCHANGED (one additive `report_metadata` key on its returned dict, no existing key
@@ -6278,8 +6278,8 @@ scoped).
        old "Light Grid Accent 1" style rather than the new brand colour (documented above) --
        resolving that fully would mean editing `combined_report_builder.py`, which this step
        deliberately avoided per "preserve existing Combined Report functionality."
-     - **Commit hash pending:** confirm with Raahi whether this has been pushed (in which case
-       just the hash needs recording here) or still needs the zip+Termux push workflow.
+     - **Commit hash:** `18a8021` (pushed by Raahi directly via Termux, confirmed in this
+       session's follow-up).
 
 ---
 
