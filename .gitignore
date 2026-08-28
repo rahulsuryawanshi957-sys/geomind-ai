@@ -7,3 +7,30 @@ __pycache__/
 
 # Local step folders
 step5-new/
+
+# --- Step 16 (28 Aug 2026) security fix -----------------------------------
+# Real secrets (.env files) were NOT previously ignored anywhere in this
+# repo -- backend/.env.example documents GEMINI_API_KEY/CHROMA_API_KEY/
+# DATABASE_URL as required-for-real-persistence env vars, but nothing
+# stopped a real backend/.env (or frontend/.env) from being swept up by the
+# `git add .` this project's own push workflow always uses. No real .env
+# was found already committed in this codebase during this audit, but the
+# gap itself was real -- fixed here before it causes an actual leak.
+# *.example / *.sample stay tracked (they're placeholders, meant to be
+# committed) -- only real env files are excluded.
+.env
+.env.*
+!.env.example
+!.env.*.example
+!*.env.sample
+
+# Node / frontend build output -- also not previously ignored anywhere.
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Editor/OS cruft
+.DS_Store
+.vscode/
+.idea/

@@ -6283,6 +6283,140 @@ scoped).
 
 ---
 
+118. **Full System Integration and Real-Data Validation -- Step 16, 28 Aug 2026, commit
+     `<pending>`.** Not a feature step -- audited whether everything built in Steps 1-15
+     actually works TOGETHER, since each prior step mostly tested its own module in
+     isolation. No calculation formula touched anywhere in this step.
+     - **Security audit (the brief's explicit "inspect for accidentally exposed secrets"
+       ask):** grepped the whole repo for hardcoded API keys/tokens/credentials (GitHub
+       `ghp_`/`gho_`/etc., AWS `AKIA...`, Google `AIza...`, generic `sk-...`, `postgres://`
+       connection strings with embedded creds) -- none found. `app/config.py` correctly reads
+       every secret from an environment variable, never a literal. Password hashing (`auth.py`)
+       uses a real salted hash, not plaintext; session tokens are opaque, not JWTs with
+       embedded claims. Frontend has zero hardcoded keys -- only `import.meta.env.VITE_API_URL`.
+       **One real, previously-unnoticed gap found and fixed:** the root `.gitignore` never
+       excluded `.env` files at all (only `.trashed-*`/`__pycache__`/`*.pyc`/`step5-new/`) --
+       meaning a real `backend/.env` (with Raahi's actual `GEMINI_API_KEY`/`DATABASE_URL`),
+       if ever created locally for dev, would have been swept up by the `git add .` this
+       project's own push workflow always uses, and pushed straight to a public GitHub repo.
+       No real `.env` was found already committed in this codebase during this audit (only
+       the placeholder `backend/.env.example`), so no secret is confirmed leaked -- but the
+       gap itself was real and is now fixed (`.gitignore` now excludes `.env`/`.env.*` while
+       keeping `*.example` tracked; also added `node_modules/`/`dist/`, never ignored before
+       either). **Raahi should still run `git log --all --full-history -- backend/.env` herself
+       to be certain no `.env` was ever committed in the past before this fix** -- this sandbox
+       has no `.git` history to check (this zip is a working-tree export, not a clone). Also
+       flagged for awareness (not changed, since it's working, documented, by-design bootstrap
+       behaviour, not an accidental leak): `app/auth.py` has a hardcoded fallback admin
+       password (`"raahigeo2026"`, overridable via `INITIAL_ADMIN_PASSWORD`) sitting in the
+       public repo -- Raahi should confirm she's either set that env var on Render or changed
+       the password from Settings after first login, since the fallback value is now public
+       knowledge.
+     - **Cross-module consistency -- verified with real shared inputs, not just by reading
+       code (`backend/tests/test_step16_integration.py`, new):** ran the SAME bearing-capacity
+       question (2m x 2m footing, 1.5m depth, a real clay-over-sand borehole) through three
+       separate entry points -- the classic `run_batch_matrix` (Batch Analysis's own engine),
+       the Foundation Design Suite's `shallow_foundation` module, and the AI Geotechnical
+       Engineer's `run_bearing_capacity_case` -- and confirmed byte-identical
+       `recommended_sbc`/`governing`/`founding_layer` from all three. Same three-way check for
+       pile capacity (Suite + AI Advisor vs the standalone pile calculator), and a two-way
+       check for liquefaction (Advanced Geotech Suite vs the standalone engine) -- full result
+       dict equality, not just one field. This is the concrete proof behind "AI results do not
+       contradict the calculation engine" and "Batch results match the corresponding
+       single-case calculation": they can't contradict each other because they call the
+       identical function, never separate arithmetic.
+     - **`borehole_id` semantics audited across every module that accepts one:** AI Advisor,
+       Foundation Design Suite, Advanced Geotech Suite, and Report Generator's linking rule all
+       resolve `borehole_id` as `BoreholeProfile.id` (the internal UUID), never
+       `BoreholeProfile.borehole_id` (the human "BH-01" code) -- confirmed by asserting against
+       each module's actual shipped source text (`inspect.getsource`), not a hand-copied
+       restatement of it, so the test fails honestly if this convention is ever broken later.
+       The frontend (`BatchAnalysis.tsx` etc.) was independently confirmed to send
+       `b.id` (the UUID) as `borehole_id` in every calculator request, matching this
+       convention.
+     - **A real, previously-unnoticed cross-module bug found and fixed:**
+       `app/routers/foundation_design.py` and `app/routers/advanced_geotech.py` (Steps 11
+       and 12) never wrote a `CalculationLog` row at all -- every classic
+       `/api/calculators/*` endpoint does, but these two newer, unified-Suite endpoints
+       silently didn't. Consequence: any calculation run through the Foundation Design Suite
+       or the Advanced Geotechnical Analysis Suite was invisible to the Report Generator
+       (Steps 14/15), which only reads `CalculationLog` -- it wouldn't appear in a project
+       report, and wouldn't even be flagged as excluded, since Report Generator had no way of
+       knowing it was ever run. Fixed by logging exactly like every classic endpoint already
+       does -- same table, same `inputs_json`/`result_json` shape, and `calculator_type` pulled
+       from each Suite's own `MODULE_REGISTRY[module_key]["code_reference_key"]` (which already
+       matches `CALC_TYPE_TITLES`/`CALCULATOR_REGISTRY`'s naming, so no new mapping table was
+       invented) -- only logs a REAL, successfully-computed result (`status == "calculated"`),
+       never a missing-data/error response. No calculation formula changed; this is purely
+       "write the same kind of row after computing, like every sibling endpoint already does."
+       Regression test: builds a `CalculationLog` row shaped exactly like the fixed router now
+       produces, feeds it through `report_generator.py`'s REAL, unmodified linking logic (same
+       fake-ORM technique as Step 14's own test file), and confirms the Foundation Design Suite
+       calculation now appears in the project report -- before the fix, no such log row could
+       ever have existed, so this is a genuine before/after regression proof, not just a unit
+       test of the new code in isolation. Current real-world impact of this bug was limited
+       (Steps 11/12 have no frontend page yet, so Raahi likely wasn't actually using these
+       endpoints from the UI), but it would have silently bitten as soon as a frontend page for
+       either Suite gets built -- worth having caught now rather than after that ships.
+       **Currently limited to Foundation Design Suite + Advanced Geotech Suite** -- AI Advisor
+       (Step 10) deliberately still does NOT write CalculationLog, since its answers are a
+       conversational interpretation layer (already persisted separately via
+       Conversation/Message, with the full structured response in `citations_json`) rather than
+       a new canonical calculation record; if the SAME calculation is also run "for real" via a
+       Suite or classic calculator, that run (not the AI Advisor's interpretation of it) is what
+       belongs in a formal report.
+     - **Missing-data handling re-verified across modules for the same kind of real gap** (a
+       borehole with no cohesion/phi/density anywhere): Foundation Design Suite and AI Advisor
+       both surface the real engine's `ValueError` as an explicit error, never a fabricated
+       number; AI Advisor correctly lists exactly which inputs are missing when a question is
+       incomplete, rather than assuming typical values.
+     - **Full regression run:** `python3 -m py_compile` clean across the entire backend tree.
+       Every test file this session could actually execute passed: Step 10 (8 tests), Step 11
+       (10 tests), Steps 14+15 (16 tests), and this step's own new
+       `test_step16_integration.py` (7 tests) -- 41 tests total, zero failures, confirming
+       nothing in this step's `.gitignore`/router changes broke any previously-verified
+       behaviour.
+     - **Could NOT be performed, and exactly why (per the brief's own instruction to document
+       this honestly rather than fake it):**
+       - **Opening a real, existing Project in the live deployed app and clicking through the
+         actual 10-step workflow the brief describes** (Project -> Borehole/Lab Data -> ... ->
+         Report Generator) was not possible from this sandbox at all -- there is no network
+         access and no `fastapi`/`sqlalchemy`/`chromadb`/`google-genai` installed here, so
+         there is no way to run the real backend against a real database or call the real
+         deployed API. Every "real-data" check in this entry is therefore either (a) a direct
+         code-level audit of the shipped source, or (b) a unit/integration test against
+         realistically-shaped mock project/borehole/calculation data (clearly labelled as such
+         throughout, per this project's established testing convention since Step 10) -- never
+         a claim of having used Raahi's actual stored data. **Raahi should run the brief's own
+         10-item real-data checklist herself** against a real Project in the live app: open an
+         existing Project; confirm its linked boreholes/lab data display correctly; confirm the
+         Engineering Interpretation section reflects that stored data; run a real foundation
+         calculation and a real Batch Analysis (including an Exact BxD case, to confirm Step
+         13's own fix still holds live); run a real Advanced Analysis where the data supports
+         it; ask the AI Geotechnical Engineer a question referencing that real project and
+         confirm it answers from the real stored data, not a guess; generate a real report from
+         that project and confirm the figures in it match what the calculators actually
+         produced.
+       - The 5 older `pytest`-based test files (`test_batch_analysis.py`,
+         `test_batch_method_selection.py`, `test_configurations.py`,
+         `test_step13_exact_pair_length.py`, `test_step8_hardening.py`) could not be RUN in
+         this session -- `pytest` is not installed here and there is no network to install it
+         (`pip install pytest` was attempted and failed with no matching distribution found).
+         They still `py_compile` cleanly, and this step touched none of the code they cover
+         (Batch Analysis's engine, method selection, `CalcConfiguration`, Step 13's exact-pair-
+         length fix, Step 8's hardening), so there's no code-level reason to expect a
+         regression -- but this is not the same as having actually run them, and Raahi should
+         run `pytest` on her own machine or in CI before relying on this step's "all tests
+         pass" claim covering those five files specifically.
+       - No live TypeScript build (`npm run build`) or frontend runtime check was possible --
+         same no-network/no-`node_modules` limitation as Steps 13/14/15's own entries. This
+         step made zero frontend changes, so the risk is lower than those steps, but it's still
+         unverified in this session.
+     - **Commit hash pending:** confirm with Raahi whether this has been pushed (in which case
+       just the hash needs recording here) or still needs the zip+Termux push workflow.
+
+---
+
 ## How to give Raahi an update (workflow reminder for whoever's helping)
 
 1. Make code changes in your own sandbox, verify with `python3 -m py_compile` (backend,
