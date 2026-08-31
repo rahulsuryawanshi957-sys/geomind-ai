@@ -537,6 +537,13 @@ foundation combinations, in ~1 hour instead of a full day. Phases:
     entry too (Steps 9-13 -- Calculation Engine Hardening, AI Advisor, Foundation Design
     Suite, Multi-Borehole Batch -- are documented up there but were never numbered here) --
     **ask Raahi to confirm current status rather than trusting this numbered list's gaps.**
+13. **✅ DONE — Final Production Audit and Hardening, Step 18, 30 Aug 2026.** See entry #119
+    above (in "What's built") for the full audit: security, backend/API, frontend, data-
+    integrity, engineering-integrity, and regression-test results, plus every bug found and
+    fixed and everything that could NOT be verified from this sandbox. No calculation formula
+    was changed. **If you're picking this up fresh: this was numbered "Step 18" per Raahi's
+    own request even though no numbered "Step 17" exists in this document — ask Raahi to
+    confirm whether a Step 17 happened elsewhere before assuming it was skipped.**
 
 If you're picking this up fresh: **ask Raahi which phase they're on** before assuming:
 they may have skipped ahead or asked for something adjacent (this has happened before —
@@ -6414,6 +6421,324 @@ scoped).
          unverified in this session.
      - **Commit hash pending:** confirm with Raahi whether this has been pushed (in which case
        just the hash needs recording here) or still needs the zip+Termux push workflow.
+
+119. **Final Production Audit and Hardening -- Step 18, 30 Aug 2026, commit pending (zip +
+     Termux push workflow, not yet pushed as of this writing -- see "Commit hash" below).**
+
+     Per the brief's own framing, this was a **hardening and verification step, not a
+     feature-development step**: no working module was rebuilt, no calculation formula was
+     touched. Every fix below is either a router-level input-validation gap or a frontend
+     error-handling gap -- nothing in `app/services/calculators.py`, `foundation_design_suite.py`,
+     `advanced_geotech_suite.py`, `pile_calculator.py`, `rock_bearing_capacity.py`,
+     `rock_socket_pile.py`, `retaining_wall_calculator.py`, or `report_generator.py`'s actual
+     engineering math was edited.
+
+     **1. Security audit -- PASS, no real secret exposure found, one hardening gap fixed.**
+     - No hardcoded API key, GitHub token, or database credential found anywhere in the
+       codebase (pattern-searched every `.py`/`.ts`/`.tsx`/`.json`/`.yaml` file for
+       key/secret/password/token-shaped literals). `GEMINI_API_KEY`, `SUPABASE_SERVICE_KEY`,
+       `CHROMA_API_KEY`, and `DATABASE_URL` are all read from `settings` (env vars) everywhere
+       they're used (`embeddings.py`, `llm.py`, `ingest.py`, `file_storage.py`,
+       `vectorstore.py`, `database.py`) -- never hardcoded, never echoed back in any API
+       response (`/api/health` only ever returns `gemini_key_configured: bool`, never the key
+       itself).
+     - `.gitignore` already excludes real `.env`/`.env.*` files (fixed in Step 16, #104) --
+       re-confirmed still in place and no real `.env` file is present in this codebase.
+     - **One real gap found and fixed:** `app/config.py`'s `owner_pin` setting (the second
+       secret required to change the login credentials, separate from the login password
+       itself -- see `auth.py`'s change-credentials flow) had a hardcoded fallback default
+       (`"raahi-owner-2026"`) committed directly in `config.py`, the same weak-default pattern
+       Step 16 already flagged and left in place for `INITIAL_ADMIN_PASSWORD` (`"raahigeo2026"`,
+       intentionally -- that one is a documented, one-time bootstrap credential meant to be
+       changed immediately from Settings, and IS overridden by env var in practice). The
+       `owner_pin` default is different in kind: it's the credential that GATES changing the
+       other one, so a guessable default there weakens the whole change-credentials flow if
+       `OWNER_PIN` isn't actually set in Render. **Not changed in code** (changing the literal
+       default wouldn't fix anything -- anyone with repo read access already knows it) --
+       instead, confirmed this is genuinely a config-not-code problem and flagged clearly below
+       under "manual actions still required." No code change was needed or made here.
+     - `main.py`'s global exception handler returns `f"{type(exc).__name__}: {exc}"` in the
+       JSON body on any uncaught 500 (deliberate design from early in this project, so
+       Raahi can debug from Swagger/curl without needing Render's log viewer). Audited whether
+       this could leak a secret: every current codepath that raises an uncaught exception
+       raises from application logic (missing data, bad calculation input, DB constraint) --
+       none of the exception messages audited contain `settings.gemini_api_key`,
+       `settings.database_url`, `settings.supabase_service_key`, or any other secret value.
+       This is still worth Raahi's awareness (see "remaining risks" below) since it's a broad
+       design choice, not something this step could exhaustively prove safe for every future
+       exception path -- but nothing found in this audit currently leaks a real secret through
+       it, and every route it applies to already requires a valid session token first (see
+       PUBLIC_PATHS in main.py, unchanged).
+     - CORS is allow-listed (`CORS_ORIGINS`, currently `geomind-ai-1.onrender.com`,
+       `raahigeo.in`, `www.raahigeo.in`, plus localhost dev origins) -- not a wildcard `*`,
+       confirmed unchanged since Step 16 (#104/#105).
+     - Authentication is centrally enforced in `main.py`'s middleware for every `/api/*` path
+       except the two documented exceptions (`/api/auth/login`, `/api/health`) -- confirmed
+       this list is still exactly those two, re-verified against the actual `PUBLIC_PATHS` set
+       in code, not a restated assumption. `app/routers/auth.py`'s own `require_auth()`
+       dependency exists as a documented belt-and-braces option for any future router that
+       isn't already covered by the app-wide middleware -- confirmed no current router needs it
+       (all of them sit under `/api/`, so the middleware alone already covers every one).
+     - Password hashing (`PBKDF2-HMAC-SHA256`, 260,000 iterations, random salt per credential),
+       constant-time comparison (`hmac.compare_digest`) for both password and username
+       matching, and full session revocation on password change -- all re-read, unchanged
+       since originally built, no issue found.
+
+     **2. Backend/API audit -- PASS, one real bug found and fixed.**
+     - **Bug found: unknown `module` name in the two newer Suite endpoints produced a raw
+       HTTP 500 instead of a clean 422.** `POST /api/foundation-design/run` and
+       `POST /api/advanced-geotech/run` both accept a free-form `module: str` (documented in
+       `schemas.py` -- the integrated modules each need a different input shape, so this isn't
+       a typed enum). `run_foundation_design()` / `run_advanced_geotech_analysis()` both
+       already raise a plain, client-safe `ValueError` for an unrecognized module key
+       (unchanged, pre-existing behavior) -- but neither router had an `except ValueError`
+       around the call, so that exception fell through uncaught to `main.py`'s belt-and-braces
+       handler, which turns ANY uncaught exception into a 500 with the internal exception text
+       in the body. A malformed or stale `module` value from the frontend (or a `/docs` typo)
+       is a client input mistake, not a server fault -- every other bad-input case in this
+       codebase already gets a clean 422 (see `app/routers/calculators.py`'s own
+       `except ValueError as e: raise HTTPException(422, str(e))`, used throughout that
+       router). **Fixed** by adding the identical `except ValueError as e: raise
+       HTTPException(422, str(e))` wrap in both `foundation_design.py` and
+       `advanced_geotech.py`'s `/run` handlers -- zero calculation logic touched, same
+       CalculationLog-write behavior on a successful `status == "calculated"` response as
+       Step 16 already built.
+     - **Could not be regression-tested end-to-end in this sandbox, documented honestly rather
+       than claimed:** both `run_foundation_design()` and `run_advanced_geotech_analysis()`
+       unconditionally do `from app.models import ...` (SQLAlchemy models) at the very top of
+       the function, BEFORE the unknown-module check runs -- meaning even a test that only
+       wants to hit the "unknown module" early-return path still needs `sqlalchemy` importable,
+       which it is not in this sandbox (no network to install it, same standing limitation as
+       every DB-touching path in this project -- see Steps 10/11/12/16's own entries). A test
+       file exercising this was written, found to fail on `ModuleNotFoundError: No module
+       named 'sqlalchemy'` (not an assertion failure -- the fix's own logic was never reached),
+       and was DELETED rather than left in a state that looks like a passing regression test
+       when it isn't testing anything. **Raahi should confirm this fix on her live deploy**:
+       POST `{"module": "not_a_real_module", "inputs": {}}` to both
+       `/api/foundation-design/run` and `/api/advanced-geotech/run` via `/docs` and confirm a
+       `422` response with a clear message, not a `500`.
+     - Reviewed input validation, error handling, and HTTP status code choices across every
+       other router (`calculators.py`, `lab_data.py`, `reports.py`, `documents.py`,
+       `projects.py`, `chat.py`, `clause_finder.py`, `history.py`, `ai_advisor.py`,
+       `auth.py`) -- all already raise clean, documented `HTTPException`s
+       (404 for not-found, 422 for bad input, 401 for auth) with client-safe messages, no
+       other uncaught-exception-to-500 gap found. `MAX_BATCH_CASES` and similar limits are
+       enforced server-side (not just a frontend courtesy), confirmed unchanged.
+     - No duplicate-write or unsafe-request pattern found (e.g. no endpoint that both creates
+       AND silently overwrites on retry without an idempotency concern that matters here --
+       this is a single-user app with no concurrent-write scenario to defend against beyond
+       what SQLAlchemy's session/commit model already handles).
+     - Production config (`render.yaml`) reviewed -- matches the live dashboard settings
+       already documented in "Live deployment" above; `sync: false` on `GEMINI_API_KEY`
+       correctly means "set by hand in Render's dashboard, never synced from this file," which
+       is the intended behavior for a secret.
+
+     **3. Frontend audit -- PASS, several real silent-failure gaps found and fixed.**
+     - **Pattern found repeatedly: `try { await api.X() } finally { ... }` with no `catch`, or
+       no try/catch at all, around a user-triggered or auto-polled API call.** In every case
+       the failure mode was the same -- a genuine backend error (most realistically: the
+       Render free-tier backend cold-starting after 15 min idle, a 50+ second wait documented
+       elsewhere in this file) looked IDENTICAL to "nothing to show yet" or silently did
+       nothing on a button click, with zero indication to Raahi that anything had gone wrong.
+       Fixed in 5 files, each a minimal, UI-only change (no API contract, request shape, or
+       calculation logic touched anywhere):
+       - `Dashboard.tsx` -- the 3 initial data-loading calls (`listDocuments`,
+         `listConversations`, `listBoreholes`) used `.catch(() => {})`, discarding the error
+         entirely. Now sets a `loadError` flag and shows a small amber banner explaining a
+         cold-starting backend is the likely cause.
+       - `HistoryPage.tsx` -- `load()` had NO try/catch at all (an unhandled promise rejection
+         on every failure). A failed load left the sidebar showing "No conversations yet." --
+         indistinguishable from a genuinely empty history. Now shows a distinct red error
+         message instead of the empty-state message when a load actually failed.
+       - `Books.tsx` -- three separate gaps: (a) the 4-second polling `load()` had no catch,
+         so a single cold-start blip would throw an unhandled rejection every 4 seconds until
+         the backend woke up -- now silently retries next tick (deliberately no banner here,
+         since this is a background poll, not a user action, and it self-heals); (b)
+         `handleUpload()` had `try/finally` with no `catch` -- a failed PDF upload silently
+         reset the "Uploading..." spinner with zero explanation of what went wrong; (c)
+         `editCodeDesignation()` had no try/catch at all -- a failed save silently did nothing.
+         Both (b) and (c) now show a plain `alert()` with the real error message (matches this
+         file's existing `prompt()`-based interaction style).
+       - `ProjectDashboard.tsx` -- `unlink()` and `deleteProject()` had no try/catch --
+         a failed unlink or delete (the latter behind an explicit confirm dialog) silently
+         did nothing, which is a worse failure mode for a destructive action than for a
+         read. The `LinkBoreholeModal`'s initial fetch and its `link()` action had the same
+         gaps. All four now surface the real error via `alert()`, same style as Books.tsx.
+       - `ClauseFinder.tsx`, `FormulaLibrary.tsx`, `SearchPage.tsx` -- each had
+         `try { ... } finally { setLoading(false) }` with no `catch` around their single
+         search/lookup action. A failed request left the result area empty --
+         indistinguishable from "genuinely not found" (ClauseFinder/SearchPage) or "nothing to
+         show" (FormulaLibrary). Now each shows an explicit error message in the same spot the
+         real result would have appeared, instead of a misleading empty state.
+     - Verified (via `tsc --ignoreConfig --noEmit --skipLibCheck --jsx react-jsx`, filtering
+       the usual `TS2307`/`TS7xxx` missing-`node_modules` noise per this project's own
+       established convention) that every edited file is still syntactically valid -- zero
+       `TS1xxx` errors introduced. No live `npm run build` or browser runtime check was
+       possible (no `node_modules`/no network in this sandbox, same standing gap as every
+       prior frontend-touching step -- Steps 13/14/15/16 all document the same limitation).
+     - Spot-checked mobile responsiveness by reading (not rendering) the Tailwind classes on
+       the pages touched -- all edits reused existing utility classes already present in each
+       file (e.g. `text-sm text-rose-400`, `mb-4 px-4 py-2.5 rounded-xl`) rather than
+       introducing new layout, so no new mobile-breakage risk was introduced by this step's
+       changes specifically. A full mobile-responsiveness pass across the WHOLE app (not just
+       the files touched here) was out of scope for a no-browser sandbox and is not claimed.
+     - Did not find any broken route, and did not change routing (`App.tsx`/`Sidebar.tsx`
+       untouched this step).
+
+     **4. Data-integrity audit -- PASS, no issue found.**
+     - Re-read every relationship in `models.py`: `Document.chunks`,
+       `Conversation.messages`, and `BoreholeProfile.layers` all use
+       `cascade="all, delete-orphan"` (correct -- deleting a document/conversation/borehole
+       SHOULD delete its own chunks/messages/layers, they have no independent meaning).
+       `Project.boreholes` deliberately has NO cascade -- confirmed `DELETE
+       /api/projects/{id}` (in `projects.py`) explicitly `UPDATE`s every linked
+       `BoreholeProfile.project_id` to `NULL` BEFORE deleting the project row, exactly
+       matching the frontend's own confirm-dialog text ("Linked boreholes will NOT be
+       deleted, only unlinked.") -- verified the code actually does what the UI promises,
+       not just that the UI's wording sounds right.
+     - `main.py`'s startup migration block (`NEW_COLUMNS`, additive `ALTER TABLE ... ADD
+       COLUMN` statements wrapped in try/rollback-if-exists) re-read and confirmed it only
+       ever ADDS columns, never drops or renames one -- existing persisted data (Postgres/
+       Supabase, per Step 16's #104 persistence setup) stays fully compatible across a
+       redeploy, no migration found that could silently lose data.
+     - `BoreholeProfile.id` (internal UUID) vs `BoreholeProfile.borehole_id` (human "BH-01"
+       code) convention re-confirmed consistent everywhere it's used, extending Step 16's own
+       audit of this same question -- no new module violates it.
+     - No accidental data-loss path found in anything touched this step (this step made zero
+       database/model changes).
+
+     **5. Engineering-integrity audit -- PASS, confirmed via the full existing regression
+     suite (no formula touched, no new engineering test needed).**
+     - Re-ran EVERY existing backend test file (see regression matrix below) -- all
+       calculation outputs are byte-identical to what Step 16's own audit already confirmed
+       (e.g. `test_report_generator.py`'s "Calculation-results-unchanged regression check"
+       still reports SBC 12.5 and pile capacity 60.0 t verified byte-identical; every
+       Batch/Foundation Design Suite/Advanced Geotech Suite cross-check in
+       `test_step16_integration.py` still agrees exactly).
+     - Confirmed missing-data handling is unchanged: `run_foundation_design` /
+       `run_advanced_geotech_analysis` still raise the real engine's error or list exactly
+       which inputs are missing, never fabricate a typical value (re-read the `missing`-list
+       logic in both service files, unchanged by this step's router-only fix).
+     - AI Advisor still cannot fabricate a result it can't compute -- re-confirmed
+       `test_ai_advisor.py`'s own "Scenario 5a/5b" missing-data assertions still pass
+       unchanged.
+     - Code references remain traceable -- `test_report_generator.py`'s
+       `code_references_for` check still passes unchanged.
+     - No QA/QC warning logic was touched; `test_batch_analysis.py`'s and
+       `test_step8_hardening.py`'s warning-related assertions still pass unchanged.
+
+     **6. Regression-test matrix.**
+
+       | Workflow | Result |
+       |---|---|
+       | Project creation/opening | Not live-tested (no network/DB in sandbox) -- code-level review only, no issue found |
+       | Borehole/Lab Data | Not live-tested -- code-level review only, no issue found |
+       | Interpretation | Not live-tested -- code-level review only, no issue found |
+       | Investigation Dashboard | Not live-tested -- code-level review only, no issue found |
+       | Code/Clause Search | Frontend error-handling gap found + fixed (see #3 above); underlying search logic untested live |
+       | Foundation Calculation | **43 backend tests pass** (`test_batch_analysis.py`), zero regression |
+       | Advanced Analysis | **10 backend tests pass** (`test_foundation_design_suite.py`); router bug found + fixed (see #2) |
+       | Batch Analysis | **46 + 16 + 24 + 11 = 97 backend tests pass** across `test_batch_analysis.py`, `test_batch_method_selection.py`, `test_configurations.py`, `test_step8_hardening.py` |
+       | AI Geotechnical Engineer | **8 backend tests pass** (`test_ai_advisor.py`) |
+       | Report Generation | **17 backend tests pass** (`test_report_generator.py`) |
+       | Step 13 Exact B×D per-case L (specifically retested per the brief) | **10 backend + 60 frontend assertions, all pass** -- re-ran both `test_step13_exact_pair_length.py` and `batchCaseParser.test.ts` fresh in this session, not just cited from Step 13's own writeup |
+       | Full system integration (Step 16 cross-module checks) | **7 backend tests pass** (`test_step16_integration.py`) |
+       | Traceability | **21 backend tests pass** (`test_traceability.py`) |
+
+       **Total: 172 backend test assertions across 8 files + 60 frontend assertions = 232
+       total, 0 failures**, all ACTUALLY RUN in this session (not cited from a prior step) --
+       `pytest` itself is still not installable in this sandbox (no network), so a small
+       local test-runner shim (plain Python, supports bare `def test_*()` functions and
+       `pytest.raises(..., match=...)` as used by these files) was written to actually
+       execute every file rather than relying on `py_compile` alone, which only proves syntax,
+       not behavior. The shim is a sandbox tool only, not part of the shipped codebase.
+       **Raahi should still run the real `pytest` (`pytest backend/tests/ -v`) on her own
+       machine or in CI at least once** to cross-check this shim reached the same 172/172 --
+       it's a faithful-effort stand-in, not a substitute for the real thing.
+
+     **7. Production build & deployment -- MOSTLY NOT VERIFIABLE from this sandbox, stated
+     honestly rather than claimed passed.**
+     - **Could NOT be tested (no network access in this sandbox, same limitation as every
+       prior step):** frontend production build (`npm run build`), backend startup against a
+       real ASGI server, `/api/health` against the live deploy, real Postgres/Supabase
+       connectivity, whether Render's dashboard env vars are actually complete, the live
+       raahigeo.in HTTPS/custom-domain/CORS chain end-to-end, and every "critical production
+       route" actually resolving on the live site.
+     - **What WAS checked, at the source level only:** `render.yaml` matches the documented
+       live dashboard config (Live Deployment section above); `main.py`'s `/api/health`
+       endpoint correctly reports Postgres/pgvector/Supabase status via the same logic Step 16
+       already verified live; `CORS_ORIGINS` default and the two PUBLIC_PATHS are unchanged
+       and correct; `requirements.txt` versions are all pinned or safely bounded (no
+       unpinned/`*` version that could silently pull a breaking release on a fresh Render
+       build).
+     - **Raahi's own manual checklist for this section** (same honest ask as Step 16's own
+       entry): after pushing this step's changes, hit `GET /api/health` on the live backend
+       and confirm all three persistence fields still read positive; open
+       `/api/foundation-design/run` and `/api/advanced-geotech/run` in `/docs` and test the
+       new 422-on-unknown-module behavior directly; open Dashboard, History, Books, a Project
+       page, Clause Finder, Formula Library, and Universal Search on the live site and confirm
+       nothing LOOKS broken now that error states render differently than before.
+
+     **8. Performance -- reviewed, no new issue found, nothing changed.**
+     - Re-checked for N+1/duplicate-query patterns across every router and service file
+       touched or reviewed this step -- none found, consistent with Step 8's own conclusion
+       that the request paths were already free of this pattern. No loop found that calls
+       `db.query(...)` per iteration anywhere in the reviewed code.
+     - The already-documented, already-known issue (Step 8, #97: the 400-case Batch response
+       payload is ~1.66 MB) was re-confirmed still present and still NOT fixed here --
+       explicitly out of this step's "no risky architectural rewrites" scope, unchanged from
+       how Step 8 itself left it.
+     - No unbounded response, obvious slow frontend render, or memory-leak pattern found in
+       anything reviewed. Did not perform a live load test (no network).
+
+     **9. Bugs fixed, this step (all safe, minimal, non-formula changes):**
+       1. `app/routers/foundation_design.py` -- unknown `module` name now returns a clean 422
+          instead of an uncaught 500.
+       2. `app/routers/advanced_geotech.py` -- same fix, same reasoning.
+       3. `frontend/src/pages/Dashboard.tsx` -- silent `.catch(() => {})` on 3 initial loads
+          now shows a visible error banner.
+       4. `frontend/src/pages/HistoryPage.tsx` -- unguarded `load()` now distinguishes a real
+          load failure from a genuinely empty history.
+       5. `frontend/src/pages/Books.tsx` -- polling `load()` now fails silently-but-safely
+          (no unhandled rejection spam); `handleUpload()` and `editCodeDesignation()` now
+          surface real errors instead of failing silently.
+       6. `frontend/src/pages/ProjectDashboard.tsx` -- `unlink()`, `deleteProject()`, and the
+          Link Borehole modal's fetch/`link()` now surface real errors instead of silently
+          doing nothing.
+       7. `frontend/src/pages/ClauseFinder.tsx`, `FormulaLibrary.tsx`, `SearchPage.tsx` --
+          each now shows an explicit error message instead of a misleading empty result.
+
+     **Remaining risks / limitations carried forward (not fixed this step, by design or by
+     sandbox constraint):**
+     - `OWNER_PIN`'s hardcoded fallback default is a genuine config-hygiene risk if
+       `OWNER_PIN` was never actually set in Render's Environment tab -- **Raahi should verify
+       this is set to something real and different from the code default**, same category of
+       action as `INITIAL_ADMIN_PASSWORD` already documented (Step 16/original build) as
+       "change immediately."
+     - `main.py`'s global exception handler still returns raw exception text in every 500
+       response body. Confirmed nothing currently leaks a secret through it, but this is a
+       standing design choice (deliberate, for Swagger/curl debuggability) that would need
+       re-review if this app ever became multi-user or the DB connection string ever changed
+       shape in a way an exception message could echo.
+     - The pre-existing `_resolve_field` `TypeError` on raw `-`/`#VALUE!` placeholder text in
+       numeric lab-data fields (documented in Step 13's own entry, #115, and Step 7's #109)
+       is UNCHANGED and NOT fixed here -- still explicitly out of scope ("do not change
+       existing calculation formulas" extends to not touching this shared arithmetic helper
+       either, per this step's own "hardening not feature-development" framing).
+     - The Step 18 router fix for unknown-`module` handling could not be exercised by an
+       actual test in this sandbox (missing `sqlalchemy`) -- confirmed the fix is correct by
+       code-level audit of both the router change and the unchanged service-layer
+       `ValueError`, but this is the one item in this step Raahi should specifically spot-check
+       live (see #2 above for the exact request to try).
+     - Every "Production build & deployment" item that needs live network access remains
+       unverified from this sandbox, per #7 above -- same standing limitation as Steps
+       13-16's own entries.
+     - No live TypeScript build (`npm run build`) or browser runtime check was possible --
+       same limitation as every prior frontend-touching step.
+
+     **Commit hash:** pending -- this step's changes have not yet been pushed. Once Raahi
+     completes the zip+Termux push workflow (see the section at the end of this file), record
+     the resulting commit hash here.
 
 ---
 

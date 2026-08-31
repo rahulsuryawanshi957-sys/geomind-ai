@@ -15,12 +15,17 @@ export default function FormulaLibrary() {
     e.preventDefault()
     if (!topic.trim()) return
     setLoading(true); setAnswer('')
+    // Step 18 (30 Aug 2026) hardening: no catch previously -- a failed
+    // request left `answer` empty with no explanation, indistinguishable
+    // from "nothing found." No lookup/formula logic changed.
     try {
       const res = await api.chat({
         question: `Extract the formula for "${topic}" from the uploaded documents. Present it with markdown headings: ## Formula, ## Variable Meanings, ## Units, ## Assumptions, ## Source, ## Worked Example.`,
         engineering_mode: true,
       })
       setAnswer(res.answer); setCitations(res.citations)
+    } catch (e: any) {
+      setAnswer(`_Couldn't reach the server: ${e?.message || 'please try again.'}_`)
     } finally { setLoading(false) }
   }
 

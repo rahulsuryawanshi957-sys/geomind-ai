@@ -115,11 +115,17 @@ export default function Dashboard() {
   const [docs, setDocs] = useState<any[]>([])
   const [conversations, setConversations] = useState<any[]>([])
   const [boreholes, setBoreholes] = useState<any[]>([])
+  // Step 18 (30 Aug 2026) hardening: these three calls previously swallowed
+  // every failure silently (`.catch(() => {})`), so a cold-starting backend
+  // (Render free tier -- 50+ sec after 15 min idle, see PROJECT_STATUS.md)
+  // or a genuine network error looked identical to "no data yet" -- nothing
+  // told Raahi the difference. No data/logic change, just a visible banner.
+  const [loadError, setLoadError] = useState(false)
 
   useEffect(() => {
-    api.listDocuments().then(setDocs).catch(() => {})
-    api.listConversations().then(setConversations).catch(() => {})
-    api.listBoreholes().then(setBoreholes).catch(() => {})
+    api.listDocuments().then(setDocs).catch(() => setLoadError(true))
+    api.listConversations().then(setConversations).catch(() => setLoadError(true))
+    api.listBoreholes().then(setBoreholes).catch(() => setLoadError(true))
   }, [])
 
   const totalBooks = docs.filter((d) => d.category !== 'IS Codes' && d.category !== 'IRC Codes').length
@@ -137,6 +143,11 @@ export default function Dashboard() {
 
   return (
     <div className="p-6 md:p-8 max-w-7xl">
+      {loadError && (
+        <div className="mb-4 px-4 py-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 text-[12px]">
+          Some dashboard data couldn't load -- if the backend was idle it may still be waking up (can take ~50s on the free tier). Try refreshing in a moment.
+        </div>
+      )}
       {/* ---------------- HERO ---------------- */}
       <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="relative overflow-hidden rounded-2xl mb-6 border border-white/[0.06]">
         <img src="/dashboard/hero.jpg" alt="Engineering Workspace" className="w-full h-auto block" />

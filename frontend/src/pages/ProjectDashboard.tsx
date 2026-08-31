@@ -56,17 +56,29 @@ export default function ProjectDashboard() {
 
   useEffect(() => { load() }, [id])
 
+  // Step 18 (30 Aug 2026) hardening: unlink/delete previously had no
+  // try/catch -- a failed request did nothing visible (button click
+  // appeared to silently no-op). Now surfaces the real error. No
+  // link/unlink/delete logic changed.
   async function unlink(boreholeId: string) {
     if (!id) return
-    await api.unlinkBoreholeFromProject(id, boreholeId)
-    load()
+    try {
+      await api.unlinkBoreholeFromProject(id, boreholeId)
+      load()
+    } catch (e: any) {
+      alert(`Couldn't unlink: ${e?.message || 'Unknown error. Please try again.'}`)
+    }
   }
 
   async function deleteProject() {
     if (!id || !project) return
     if (!confirm(`Delete project "${project.name}"? Linked boreholes will NOT be deleted, only unlinked.`)) return
-    await api.deleteProject(id)
-    navigate('/projects')
+    try {
+      await api.deleteProject(id)
+      navigate('/projects')
+    } catch (e: any) {
+      alert(`Couldn't delete project: ${e?.message || 'Unknown error. Please try again.'}`)
+    }
   }
 
   if (loading) return <div className="p-6 md:p-8 text-sm text-slate-500">Loading project...</div>
@@ -293,7 +305,7 @@ function LinkBoreholeModal({ projectId, onClose, onLinked }: { projectId: string
   const [linkingId, setLinkingId] = useState<string | null>(null)
 
   useEffect(() => {
-    api.listBoreholes({ unassigned: true }).then(setUnassigned).finally(() => setLoading(false))
+    api.listBoreholes({ unassigned: true }).then(setUnassigned).catch(() => setUnassigned([])).finally(() => setLoading(false))
   }, [])
 
   async function link(boreholeId: string) {
@@ -301,6 +313,8 @@ function LinkBoreholeModal({ projectId, onClose, onLinked }: { projectId: string
     try {
       await api.linkBoreholeToProject(projectId, boreholeId)
       onLinked()
+    } catch (e: any) {
+      alert(`Couldn't link: ${e?.message || 'Unknown error. Please try again.'}`)
     } finally {
       setLinkingId(null)
     }

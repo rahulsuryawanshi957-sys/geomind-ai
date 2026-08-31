@@ -9,11 +9,21 @@ export default function SearchPage() {
   const [loading, setLoading] = useState(false)
   const [searched, setSearched] = useState(false)
 
+  const [searchError, setSearchError] = useState<string | null>(null)
+
+  // Step 18 (30 Aug 2026) hardening: no catch previously -- a failed
+  // request left both `results` and `searched` unchanged, so nothing
+  // visibly happened after clicking Search. No search logic changed.
   async function runSearch(e: React.FormEvent) {
     e.preventDefault()
     if (!query.trim()) return
     setLoading(true)
-    try { const res = await api.search(query); setResults(res.results); setSearched(true) } finally { setLoading(false) }
+    setSearchError(null)
+    try {
+      const res = await api.search(query); setResults(res.results); setSearched(true)
+    } catch (e: any) {
+      setSearchError(e?.message || "Couldn't reach the server. Please try again.")
+    } finally { setLoading(false) }
   }
 
   return (
@@ -27,6 +37,7 @@ export default function SearchPage() {
       </form>
 
       <div className="space-y-3">
+        {searchError && <div className="text-sm text-rose-400 text-center py-6">{searchError}</div>}
         {results.map((r, i) => (
           <motion.div key={i} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.03 }} className="glass px-4 py-3">
             <div className="flex items-center justify-between text-xs text-slate-500 mb-1.5">

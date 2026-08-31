@@ -15,7 +15,7 @@ which already matches CALC_TYPE_TITLES/CALCULATOR_REGISTRY's naming), same
 inputs_json/result_json shape. No calculation formula touched.
 """
 import json
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import CalculationLog
@@ -39,10 +39,21 @@ def run_foundation(req: FoundationDesignRequest, db: Session = Depends(get_db)):
         f"[foundation-design] module={req.module!r} project_id={req.project_id} "
         f"borehole_id={req.borehole_id}"
     )
-    response = run_foundation_design(
-        db=db, module_key=req.module, user_inputs=req.inputs,
-        project_id=req.project_id, borehole_id=req.borehole_id,
-    )
+    # Step 18 (30 Aug 2026) fix: `module` is a free-form str (see schemas.py's
+    # own docstring for why), so an unknown value previously hit
+    # run_foundation_design's internal `raise ValueError(...)` uncaught --
+    # falling through to main.py's belt-and-braces handler as a raw 500. An
+    # unknown module name is a client input mistake, not a server fault, so
+    # it now gets the same clean 422 every other bad-input case in this
+    # codebase already gets (see app/routers/calculators.py for the
+    # established pattern). No calculation logic touched.
+    try:
+        response = run_foundation_design(
+            db=db, module_key=req.module, user_inputs=req.inputs,
+            project_id=req.project_id, borehole_id=req.borehole_id,
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e))
 
     # Only log a REAL, successfully computed result -- never a missing-data,
     # not-available, or error response, which would misrepresent an

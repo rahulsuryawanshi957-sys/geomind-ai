@@ -31,7 +31,16 @@ export default function ClauseFinder() {
     if (!topic.trim()) return
     setLoading(true)
     setResult(null)
-    try { setResult(await api.findClause(codeName, topic, documentId || undefined)) } finally { setLoading(false) }
+    // Step 18 (30 Aug 2026) hardening: this had try/finally with no catch --
+    // a failed request silently left `result` as null, indistinguishable
+    // from a genuine "clause not found." Now shown as an explicit error.
+    try {
+      setResult(await api.findClause(codeName, topic, documentId || undefined))
+    } catch (e: any) {
+      setResult({ found: false, message: e?.message || "Couldn't reach the server. Please try again." })
+    } finally {
+      setLoading(false)
+    }
   }
 
   return (

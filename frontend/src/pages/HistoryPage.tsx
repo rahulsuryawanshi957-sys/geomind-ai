@@ -6,8 +6,21 @@ export default function HistoryPage() {
   const [conversations, setConversations] = useState<any[]>([])
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<any>(null)
+  // Step 18 (30 Aug 2026) hardening: `load()` had no try/catch -- a failed
+  // request (cold-start backend, network blip) threw an unhandled promise
+  // rejection and left the list empty with no indication anything was
+  // wrong, indistinguishable from "genuinely no conversations yet." Now
+  // distinguished with its own error state. No API/data logic changed.
+  const [loadError, setLoadError] = useState(false)
 
-  async function load(q?: string) { setConversations(await api.listConversations(q)) }
+  async function load(q?: string) {
+    try {
+      setConversations(await api.listConversations(q))
+      setLoadError(false)
+    } catch {
+      setLoadError(true)
+    }
+  }
   useEffect(() => { load() }, [])
 
   return (
@@ -22,7 +35,8 @@ export default function HistoryPage() {
               <button onClick={() => api.deleteConversation(c.id).then(() => load(query))} className="opacity-0 group-hover:opacity-100 text-slate-500 hover:text-rose-400 px-2"><Trash2 size={14} /></button>
             </div>
           ))}
-          {conversations.length === 0 && <div className="text-sm text-slate-500 px-3 py-4">No conversations yet.</div>}
+          {loadError && <div className="text-sm text-rose-400 px-3 py-4">Couldn't load conversations -- if the backend was idle it may still be waking up. Try again in a moment.</div>}
+          {!loadError && conversations.length === 0 && <div className="text-sm text-slate-500 px-3 py-4">No conversations yet.</div>}
         </div>
       </div>
 

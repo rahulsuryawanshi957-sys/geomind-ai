@@ -28,9 +28,15 @@ export default function Books({ fixedCategory }: { fixedCategory?: string }) {
   const [uploading, setUploading] = useState(false)
   const [codeDesignation, setCodeDesignation] = useState('')
 
+  // Step 18 (30 Aug 2026) hardening: silent guard on the 4s poll only -- a
+  // transient failure (cold-start backend) shouldn't spam the console every
+  // 4 seconds; it just retries next tick and updates normally once the
+  // backend responds. No data/logic change.
   async function load() {
-    const [d, c] = await Promise.all([api.listDocuments(fixedCategory), api.categories()])
-    setDocs(d); setCategories(c)
+    try {
+      const [d, c] = await Promise.all([api.listDocuments(fixedCategory), api.categories()])
+      setDocs(d); setCategories(c)
+    } catch { /* transient -- next 4s poll retries */ }
   }
 
   useEffect(() => {
@@ -48,6 +54,11 @@ export default function Books({ fixedCategory }: { fixedCategory?: string }) {
       await api.uploadDocument(file, uploadCategory, isCodeCategory ? codeDesignation.trim() || undefined : undefined)
       setCodeDesignation('')
       await load()
+    } catch (e: any) {
+      // Step 18 (30 Aug 2026) hardening: an upload failure previously threw
+      // silently (spinner just stopped with no explanation). Now tells the
+      // user directly. No upload/indexing logic changed.
+      alert(`Upload failed: ${e?.message || 'Unknown error. Please try again.'}`)
     } finally {
       setUploading(false)
     }
@@ -56,8 +67,12 @@ export default function Books({ fixedCategory }: { fixedCategory?: string }) {
   async function editCodeDesignation(d: Doc) {
     const next = prompt('Code designation (e.g. "IS 6403:1981"):', d.code_designation || '')
     if (next === null) return
-    await api.updateDocument(d.id, next.trim())
-    load()
+    try {
+      await api.updateDocument(d.id, next.trim())
+      load()
+    } catch (e: any) {
+      alert(`Couldn't save: ${e?.message || 'Unknown error. Please try again.'}`)
+    }
   }
 
   const filtered = docs.filter((d) => (!category || d.category === category) && d.filename.toLowerCase().includes(query.toLowerCase()))
