@@ -50,7 +50,17 @@ export default function Login({ onLoggedIn }: { onLoggedIn: () => void }) {
       localStorage.setItem('raahigeo_auth_token', token)
       onLoggedIn()
     } catch (err: any) {
-      setError('Incorrect username or password.')
+      // Audit-B1 fix (31 Aug 2026): this always showed a hardcoded
+      // "Incorrect username or password." regardless of the real error --
+      // meaning the new lockout's actual message ("Too many failed login
+      // attempts. Try again in about N minutes.") never reached the user,
+      // who'd just see the same wrong-credentials message and keep trying
+      // (defeating the point of telling them to wait). A 429 (lockout) now
+      // shows the server's real message; anything else still falls back to
+      // the same generic wrong-credentials text as before, since a raw
+      // network-error message isn't something a login-page user needs to
+      // see verbatim.
+      setError(err?.status === 429 ? err.message : 'Incorrect username or password.')
     } finally {
       setLoading(false)
     }

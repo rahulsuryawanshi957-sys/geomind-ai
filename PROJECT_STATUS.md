@@ -544,6 +544,14 @@ foundation combinations, in ~1 hour instead of a full day. Phases:
     was changed. **If you're picking this up fresh: this was numbered "Step 18" per Raahi's
     own request even though no numbered "Step 17" exists in this document — ask Raahi to
     confirm whether a Step 17 happened elsewhere before assuming it was skipped.**
+14. **🔶 IN PROGRESS — Independent Full-Codebase Audit + fixing its HIGH findings one at a
+    time, started 31 Aug 2026.** See entry #120 above for B1 (login rate-limiting/lockout) --
+    **DONE**. Three more HIGH findings from the same audit remain **OPEN**: B2 (QA/QC
+    range-checking not wired into Foundation Design Suite / Advanced Geotech Suite), B3
+    (confirm live `OWNER_PIN` is actually set on Render -- not a code fix), B4 (Chat/Clause
+    Finder's hallucination grounding is prompt-only, unlike AI Advisor's structural one).
+    **Ask Raahi which of B2/B3/B4 to pick up next, or whether priorities have changed**, rather
+    than assuming the original audit's order still applies.
 
 If you're picking this up fresh: **ask Raahi which phase they're on** before assuming:
 they may have skipped ahead or asked for something adjacent (this has happened before —
@@ -6739,6 +6747,108 @@ scoped).
      **Commit hash:** pending -- this step's changes have not yet been pushed. Once Raahi
      completes the zip+Termux push workflow (see the section at the end of this file), record
      the resulting commit hash here.
+
+120. **Independent Full-Codebase Audit + Fix B1 (login rate-limiting), 31 Aug 2026, commit
+     pending (zip + Termux push workflow, not yet pushed as of this writing).**
+
+     Raahi requested a from-scratch INDEPENDENT audit at the end of the planned roadmap --
+     explicitly not trusting any prior "Step Complete" claim, static code review only, no
+     code changes during the audit pass itself. Full findings (Architecture, Security,
+     Geotechnical Calculations, AI/RAG, Borehole/Lab/Interpretation, Batch Analysis,
+     Foundation/Advanced Analysis, Report Generation, QA/QC, Production, Testing) are in the
+     separate audit report delivered directly to Raahi in-conversation (not duplicated here in
+     full -- ask Raahi for it if picking this up fresh, or re-run the audit) -- summary
+     verdict: **no CRITICAL issues found; 4 HIGH-severity issues found (B1-B4); several
+     MEDIUM/LOW items; core calculation engine assessed as engineering-sound and traceable.**
+     No formula was found wrong, and none was changed by the audit itself.
+
+     Raahi asked to fix the HIGH findings one at a time, starting with **B1: no rate-limiting
+     or lockout on `/api/auth/login`**. This entry covers B1's fix only -- B2 (QA/QC range-
+     checking not wired into Foundation Design Suite / Advanced Geotech Suite), B3 (confirm
+     `OWNER_PIN` is actually set on Render, not a code fix), and B4 (Chat/Clause Finder's
+     prompt-only hallucination grounding, vs. AI Advisor's structural one) remain open,
+     to be picked up in follow-up entries.
+
+     **B1 fix -- rolling-window login lockout, zero calculation-engine changes:**
+     - **New file `app/services/lockout_logic.py`** -- pure, SQLAlchemy-free lockout
+       decision arithmetic (`evaluate_lockout()`, `MAX_FAILED_ATTEMPTS = 5`,
+       `LOCKOUT_WINDOW_MINUTES = 15`), deliberately kept dependency-free so it's unit-
+       testable in this no-network sandbox (same convention this project already uses in
+       `calculators.py`/`pile_calculator.py` for the same reason). Given a list of failed-
+       attempt timestamps already known to be within the window, decides locked/not-locked
+       and how many minutes until the OLDEST attempt in that list ages out (a self-healing
+       rolling window -- no separate "reset the lockout timer" logic needed, and a caller who
+       stops retrying gets a consistent, shrinking countdown rather than an attacker being
+       able to keep resetting it by continuing to try).
+     - **New model `LoginAttempt`** (`app/models.py`, table `login_attempts`) -- one row per
+       FAILED login attempt only, keyed by client IP + timestamp. Successful logins never
+       write here. A new table (not an existing one gaining a column), so `main.py`'s
+       existing `Base.metadata.create_all()` on startup creates it automatically -- no
+       `NEW_COLUMNS` migration entry needed for this one.
+     - **`app/auth.py`** -- `is_locked_out(db, ip)`, `record_failed_attempt(db, ip)`,
+       `clear_failed_attempts(db, ip)` added: the DB-touching half, wrapping
+       `lockout_logic.evaluate_lockout()`. `record_failed_attempt` also opportunistically
+       prunes any attempt row (any IP) older than the window on every write, so this table
+       stays small for what's still fundamentally a single-credential app.
+     - **`app/routers/auth.py`** -- `login()` now takes the FastAPI `Request` object, extracts
+       the real client IP via `X-Forwarded-For` (Render sits behind a reverse proxy, so
+       `request.client.host` alone would be the proxy's address for every caller, not the
+       real one -- falls back to `request.client.host` for local/direct testing with no
+       proxy). Checks `is_locked_out()` **before** calling `authenticate()`, so a locked-out
+       caller doesn't cost a PBKDF2 hash (260,000 iterations) per attempt. Locked -> `429`
+       with a clear "Try again in about N minutes" message. Failed auth -> records the
+       attempt, same `401` as before. Successful auth -> clears this IP's attempt history,
+       proceeds as before.
+     - **Real bug found and fixed while verifying this end-to-end, NOT part of the original
+       audit list:** `frontend/src/pages/Login.tsx`'s `catch` block hardcoded
+       `setError('Incorrect username or password.')` regardless of the actual error --
+       meaning the new lockout's real message (with the minutes-remaining countdown) would
+       never have reached the user; they'd just see the same wrong-credentials text and keep
+       retrying, defeating the point of the fix. Now shows the server's real message for a
+       `429` specifically, keeps the same generic wrong-credentials fallback for everything
+       else (a raw network-error string isn't something a login-page user needs verbatim).
+     - **Related fix, `frontend/src/api/client.ts`'s `request()`:** the underlying cause of
+       the Login.tsx bug's *symptom* being invisible either way -- every HTTP error was
+       thrown as the raw, unparsed `API error 429: {"detail":"..."}` string. Now parses the
+       JSON body and extracts the real `detail` message when present (falls back to raw text
+       for any non-JSON error response), and attaches the numeric status as `err.status` so
+       callers can branch on it (as Login.tsx now does for 429) without re-parsing the
+       message string themselves. This also cleans up the error text every OTHER page fixed
+       in Step 18's audit already relies on (`e?.message`) -- those all get a properly
+       human-readable message now instead of the old raw-JSON-with-prefix text, with zero
+       changes needed in those files themselves. (`streamRequest()`, the separate SSE-chat-
+       streaming fetch helper in the same file, was deliberately left as-is -- unrelated to
+       login, out of B1's scope.)
+     - **New test file `tests/test_login_lockout.py`** -- 7 assertions covering the pure
+       `evaluate_lockout()` arithmetic: zero attempts, one-under-threshold, exactly-at-
+       threshold, over-threshold, the self-healing countdown based on the OLDEST attempt (not
+       the newest), a tight boundary case at the exact edge of the window, and that attempt-
+       list ordering doesn't matter (a real DB query has no guaranteed order unless sorted).
+       **All 7 pass**, actually run this session via the same sandbox pytest-stub used
+       throughout this project's testing (real `pytest`/`sqlalchemy` still not installable,
+       no network).
+     - **Honestly could NOT be tested in this sandbox:** the DB-touching half
+       (`is_locked_out`/`record_failed_attempt`/`clear_failed_attempts` themselves, and the
+       full `login()` request/response cycle including the `X-Forwarded-For` extraction) --
+       all require a real SQLAlchemy session and FastAPI request, neither available here.
+       **Raahi should smoke-test this live**: attempt to log in with a wrong password 5 times
+       in a row on the real deployed login page, then confirm the 6th attempt is rejected
+       with a `429` and the "Try again in about N minutes" message actually appears on
+       screen (not the old generic text) -- this exercises the whole chain (IP extraction,
+       DB writes, the Login.tsx/client.ts fix) in one check.
+     - **Full regression re-run after this fix, zero unrelated failures:** every existing
+       backend test file re-run fresh this session -- **179 backend assertions across 9
+       files** (the prior 172 + this entry's new 7), **0 failures**. Frontend syntax-checked
+       (`tsc --ignoreConfig --noEmit --skipLibCheck --jsx react-jsx`) across the entire
+       `src/` tree, zero `TS1xxx` errors introduced.
+     - **No calculation formula, no existing router's business logic, no other model, and no
+       other frontend page was touched by this entry** -- scope was exactly B1 (plus the two
+       directly-necessary related fixes above, both needed to make B1's own message actually
+       reach the user).
+
+     **Commit hash:** pending -- not yet pushed. Once Raahi completes the zip+Termux push
+     workflow (see the section at the end of this file), record the resulting commit hash
+     here.
 
 ---
 

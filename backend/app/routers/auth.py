@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Header
+from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from sqlalchemy.orm import Session
 import hmac
 
@@ -17,6 +17,24 @@ def _extract_token(authorization: str | None) -> str | None:
     return authorization[len("Bearer "):].strip()
 
 
+def _client_ip(request: Request) -> str:
+    """
+    Audit-B1 fix (31 Aug 2026): Render (like most PaaS) puts the app behind
+    a reverse proxy, so request.client.host would be the proxy's internal
+    address for every request, not the real caller -- which would make the
+    lockout key identical for everyone and either lock out all users
+    together or (if the proxy address itself somehow varies) never
+    accumulate correctly. X-Forwarded-For's first entry is the original
+    client per the standard convention Render's proxy follows. Falls back
+    to request.client.host (e.g. for local/direct testing where there's no
+    proxy) if the header isn't present.
+    """
+    xff = request.headers.get("x-forwarded-for")
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 def require_auth(authorization: str | None = Header(default=None), db: Session = Depends(get_db)) -> None:
     """FastAPI dependency -- import and add to any router that isn't already
     covered by the app-wide auth middleware in main.py (which covers
@@ -29,9 +47,25 @@ def require_auth(authorization: str | None = Header(default=None), db: Session =
 
 
 @router.post("/login")
-def login(req: LoginRequest, db: Session = Depends(get_db)):
+def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    # Audit-B1 fix (31 Aug 2026, full-codebase audit finding B1): login
+    # previously had zero application-level protection against repeated
+    # guesses -- see app/auth.py's is_locked_out/record_failed_attempt for
+    # the rolling-window lockout this enforces. Checked BEFORE calling
+    # authenticate() so a locked-out caller doesn't even cost a PBKDF2
+    # hash (260,000 iterations) per attempt.
+    ip = _client_ip(request)
+    locked, minutes_left = auth_service.is_locked_out(db, ip)
+    if locked:
+        raise HTTPException(
+            429,
+            f"Too many failed login attempts. Try again in about {minutes_left} minute"
+            f"{'s' if minutes_left != 1 else ''}.",
+        )
     if not auth_service.authenticate(db, req.username, req.password):
+        auth_service.record_failed_attempt(db, ip)
         raise HTTPException(401, "Incorrect username or password.")
+    auth_service.clear_failed_attempts(db, ip)
     token = auth_service.create_session(db)
     return {"token": token}
 

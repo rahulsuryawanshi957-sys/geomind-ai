@@ -17,10 +17,28 @@ import secrets
 
 from sqlalchemy.orm import Session
 
-from app.models import AppCredential, AuthSession
+from app.models import AppCredential, AuthSession, LoginAttempt
+from app.services.lockout_logic import MAX_FAILED_ATTEMPTS, LOCKOUT_WINDOW_MINUTES, evaluate_lockout
 
 SESSION_LIFETIME_DAYS = 30
 PBKDF2_ITERATIONS = 260_000
+
+# Audit-B1 fix (31 Aug 2026): rolling-window login lockout. After
+# MAX_FAILED_ATTEMPTS failed logins from the same client IP within
+# LOCKOUT_WINDOW_MINUTES, further attempts from that IP are rejected (429)
+# until the oldest failed attempt in the window ages out -- a natural,
+# self-healing lockout rather than a fixed timer that needs its own reset
+# logic. This does not defend against a distributed attack spread across
+# many IPs (documented as a known residual limitation in the audit, same
+# honest framing as everywhere else in this codebase) -- it stops the far
+# more common single-source brute-force/credential-stuffing case, which
+# previously had zero application-level barrier. The actual threshold/
+# window constants and decision arithmetic live in
+# app/services/lockout_logic.py (kept DB-free so it's unit-testable in a
+# sandbox with no sqlalchemy installed -- see that module's own docstring
+# and tests/test_login_lockout.py), re-exported here so every other caller
+# in this file can keep using MAX_FAILED_ATTEMPTS/LOCKOUT_WINDOW_MINUTES
+# from this module as before.
 
 # First-run default -- only used to seed the AppCredential row if none exists
 # yet (fresh database). Override via env vars so the real default isn't
@@ -60,6 +78,45 @@ def authenticate(db: Session, username: str, password: str) -> bool:
     username_ok = hmac.compare_digest(username.strip(), cred.username)
     password_ok = verify_password(password, cred.password_salt, cred.password_hash)
     return username_ok and password_ok
+
+
+def _lockout_cutoff() -> datetime.datetime:
+    return datetime.datetime.utcnow() - datetime.timedelta(minutes=LOCKOUT_WINDOW_MINUTES)
+
+
+def is_locked_out(db: Session, ip_address: str) -> tuple[bool, int]:
+    """
+    Returns (locked, minutes_until_retry). Counts failed attempts from this
+    IP within the last LOCKOUT_WINDOW_MINUTES; locked once that count
+    reaches MAX_FAILED_ATTEMPTS. minutes_until_retry is how long until the
+    OLDEST attempt in that count ages out of the window (rounded up), i.e.
+    how soon the count will drop back below the threshold on its own --
+    always 0 when not locked. See app/services/lockout_logic.py's
+    evaluate_lockout() for the actual decision arithmetic (kept DB-free and
+    separately unit-tested there).
+    """
+    cutoff = _lockout_cutoff()
+    recent = (
+        db.query(LoginAttempt)
+        .filter(LoginAttempt.ip_address == ip_address, LoginAttempt.attempted_at >= cutoff)
+        .all()
+    )
+    return evaluate_lockout([row.attempted_at for row in recent], datetime.datetime.utcnow())
+
+
+def record_failed_attempt(db: Session, ip_address: str) -> None:
+    # Opportunistic cleanup of old rows (any IP, not just this one) so this
+    # table never grows unbounded for a low-traffic single-credential app --
+    # cheap since it only ever deletes rows already outside anyone's
+    # lockout window, and runs on the same request that's already writing.
+    db.query(LoginAttempt).filter(LoginAttempt.attempted_at < _lockout_cutoff()).delete()
+    db.add(LoginAttempt(ip_address=ip_address))
+    db.commit()
+
+
+def clear_failed_attempts(db: Session, ip_address: str) -> None:
+    db.query(LoginAttempt).filter(LoginAttempt.ip_address == ip_address).delete()
+    db.commit()
 
 
 def create_session(db: Session) -> str:

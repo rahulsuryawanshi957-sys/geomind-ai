@@ -190,6 +190,26 @@ class AuthSession(Base):
     expires_at = Column(DateTime, nullable=False)
 
 
+class LoginAttempt(Base):
+    """
+    Audit-B1 fix (31 Aug 2026, see PROJECT_STATUS.md's full-codebase audit
+    entry): a bare failed-attempt log, keyed by client IP, used only to
+    enforce a rolling-window lockout on /api/auth/login (see app/auth.py's
+    is_locked_out/record_failed_attempt/clear_failed_attempts). One row per
+    FAILED attempt only -- successful logins never write here, and a
+    successful login clears every row for that IP immediately. Rows older
+    than LOCKOUT_WINDOW_MINUTES are pruned opportunistically (see
+    app/auth.py) rather than kept forever, so this table stays small for a
+    single-credential app that only ever sees real traffic from Raahi
+    herself plus, hopefully, nobody else.
+    """
+    __tablename__ = "login_attempts"
+
+    id = Column(String, primary_key=True, default=gen_id)
+    ip_address = Column(String, nullable=False, index=True)
+    attempted_at = Column(DateTime, default=datetime.datetime.utcnow, index=True)
+
+
 class CalcConfiguration(Base):
     """
     Step 6 (Formula Configuration & Versioning, Aug 2026) -- a named,

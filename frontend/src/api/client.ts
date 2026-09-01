@@ -20,8 +20,24 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   })
   if (res.status === 401) { handleUnauthorized(); throw new Error('Not authenticated.') }
   if (!res.ok) {
-    const body = await res.text()
-    throw new Error(`API error ${res.status}: ${body}`)
+    // Audit-B1 fix (31 Aug 2026): backend errors are always `{"detail":
+    // "..."}` JSON (see main.py's exception handler and every router's
+    // HTTPException usage) -- this used to throw the raw
+    // `API error 429: {"detail":"..."}` text verbatim, which every caller
+    // relying on `err.message` (Login.tsx, and every page fixed in Step
+    // 18's audit) then showed to the user unparsed. Now extracts the real
+    // `detail` message when the body is JSON shaped that way, falling back
+    // to the raw text for any response that isn't (e.g. a non-JSON error
+    // from something other than this app's own routers).
+    const bodyText = await res.text()
+    let message = bodyText
+    try {
+      const parsed = JSON.parse(bodyText)
+      if (parsed && typeof parsed.detail === 'string') message = parsed.detail
+    } catch { /* not JSON -- use raw text as-is */ }
+    const err: any = new Error(message)
+    err.status = res.status
+    throw err
   }
   return res.json()
 }
