@@ -142,5 +142,31 @@ class Settings(BaseSettings):
         else:
             logger.info(f"Gemini key detected (starts with '{self.gemini_api_key[:7]}...').")
 
+        # Audit-B3 fix (31 Aug 2026 full-codebase audit finding B3): this is
+        # deliberately NOT a code change to owner_pin's default itself --
+        # changing the literal default string wouldn't fix anything, since
+        # anyone with repo read access already knows whatever the new one
+        # is too. The actual fix is Raahi confirming OWNER_PIN is set to a
+        # real value in Render's Environment tab. What CAN be done in code
+        # is make that easy to verify without needing to dig through
+        # Render's dashboard settings screen -- so, same pattern as the
+        # DATABASE_URL/GEMINI_API_KEY warnings just above, a clear one-line
+        # warning in the startup log stream (visible under Render's Logs
+        # tab, server-side only -- never sent to any API response or the
+        # frontend) if this is still the hardcoded fallback. Deliberately
+        # does NOT log what the actual PIN value is (right or wrong) --
+        # only whether it still equals the known-public default -- so this
+        # warning is useless to anyone except someone who can already read
+        # this exact line in this exact source file.
+        if self.owner_pin == "raahi-owner-2026":
+            logger.warning(
+                "OWNER_PIN is still the hardcoded default from this source file -- this is "
+                "the secret that gates changing the login credentials (see "
+                "app/routers/auth.py's change-credentials flow), so a guessable default "
+                "here weakens that whole flow. Set OWNER_PIN in Render's Environment tab "
+                "(backend service -> Environment -> Add Environment Variable -> "
+                "Key=OWNER_PIN) to a real random value, then redeploy."
+            )
+
 
 settings = Settings()

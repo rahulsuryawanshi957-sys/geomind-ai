@@ -547,12 +547,13 @@ foundation combinations, in ~1 hour instead of a full day. Phases:
 14. **🔶 IN PROGRESS — Independent Full-Codebase Audit + fixing its HIGH findings one at a
     time, started 31 Aug 2026.** See entry #120 for B1 (login rate-limiting/lockout) --
     **DONE, pushed** (`9ec6dfc`). See entry #121 for B2 (QA/QC range-checking wired into
-    Foundation Design Suite / Advanced Geotech Suite) -- **DONE, not yet pushed**. Two more
-    HIGH findings from the same audit remain **OPEN**: B3 (confirm live `OWNER_PIN` is
-    actually set on Render -- not a code fix), B4 (Chat/Clause Finder's hallucination
-    grounding is prompt-only, unlike AI Advisor's structural one). **Ask Raahi which of
-    B3/B4 to pick up next, or whether priorities have changed**, rather than assuming the
-    original audit's order still applies.
+    Foundation Design Suite / Advanced Geotech Suite) -- **DONE, not yet pushed**. See entry
+    #122 for B3 (`OWNER_PIN` default) -- **code-level assist DONE (startup log warning), not
+    yet pushed; the actual fix (setting OWNER_PIN for real in Render) still needs Raahi
+    herself, see entry #122's own checklist**. One more HIGH finding remains **OPEN**: B4
+    (Chat/Clause Finder's hallucination grounding is prompt-only, unlike AI Advisor's
+    structural one). **Ask Raahi whether to pick up B4 next, or whether priorities have
+    changed**, rather than assuming the original audit's order still applies.
 
 If you're picking this up fresh: **ask Raahi which phase they're on** before assuming:
 they may have skipped ahead or asked for something adjacent (this has happened before —
@@ -6933,6 +6934,67 @@ scoped).
 
      **No calculation formula, no existing warning, and no other file was touched by this
      entry** -- scope was exactly B2.
+
+     **Commit hash:** pending -- not yet pushed. Once Raahi completes the zip+Termux push
+     workflow (see the section at the end of this file), record the resulting commit hash
+     here.
+
+122. **Independent Full-Codebase Audit -- Fix B3 (confirm/harden `OWNER_PIN` default), 31 Aug
+     2026, commit pending (zip + Termux push workflow, not yet pushed as of this writing).**
+
+     Third of the audit's four HIGH findings (see entry #120 for B1, entry #121 for B2, both
+     done). **B3 is fundamentally NOT a code bug** -- as the audit itself said: "Not changed
+     in code (changing the literal default wouldn't fix anything -- anyone with repo read
+     access already knows it) -- instead, confirmed this is genuinely a config-not-code
+     problem." `app/config.py`'s `owner_pin` setting -- the second secret that gates
+     *changing* the login credentials, separate from the login password itself (see
+     `app/routers/auth.py`'s change-credentials flow) -- falls back to a hardcoded default
+     (`"raahi-owner-2026"`) if the `OWNER_PIN` environment variable was never set in Render.
+     A tool running in this sandbox cannot log into Render's dashboard to check or set an
+     environment variable -- **this genuinely requires Raahi to check it herself.**
+
+     **What WAS done here (a real, safe, code-level assist -- not a fix for the underlying
+     issue, since that's config, but it makes the issue impossible to silently miss):**
+     added one `if` block to `app/config.py`'s `model_post_init()` -- the exact same function,
+     same established pattern, as the pre-existing `DATABASE_URL`-not-set and
+     `GEMINI_API_KEY`-not-set warnings just above it in the same function (both pre-existing,
+     unchanged). If `owner_pin` still equals the hardcoded default at startup, a clear
+     `logger.warning(...)` fires, explaining exactly what to do and where. This warning is
+     only ever visible in Render's server-side Logs tab -- **never** exposed via any API
+     response, `/api/health`, or the frontend (deliberately checked: `/api/health` is one of
+     only two public, unauthenticated paths in this app -- see `main.py`'s `PUBLIC_PATHS` --
+     so anything added there would leak to an unauthenticated caller whether the credential-
+     change gate is still the known default; a startup log has no such exposure, since only
+     Raahi can read Render's log stream). The warning also deliberately never logs the actual
+     PIN value, right or wrong -- only whether it equals the one known-public default string
+     already sitting in this file -- so the warning itself reveals nothing to anyone who
+     can't already read this exact line of source.
+
+     **Could not be unit-tested in this sandbox:** `app/config.py`'s `Settings` class is a
+     `pydantic_settings.BaseSettings` subclass, and `pydantic_settings` is not installed here
+     (no network to install it) -- consistent with this file having ZERO existing test
+     coverage even for its two pre-existing, unchanged warnings (`DATABASE_URL`/
+     `GEMINI_API_KEY`) before this entry; this isn't a new gap this fix introduced. The change
+     itself is a 3-line, single `if` string-equality check next to two structurally identical
+     existing blocks, verified correct by direct reading rather than execution.
+     `python3 -m py_compile` confirmed no syntax error, and the full 183-assertion backend
+     suite was re-run and still passes unchanged (none of those test files import
+     `app.config`, same as before this change -- confirmed by grepping for it).
+
+     **What Raahi still needs to do herself (this is the actual B3 fix):**
+     1. Open Render's dashboard -> `raahigeo-backend` service -> Environment tab.
+     2. Check whether `OWNER_PIN` is listed there. If it is NOT listed, or if its value is
+        literally `raahi-owner-2026`, set it to a new, random, hard-to-guess value (a
+        password manager's "generate password" feature works well -- it doesn't need to be
+        memorable, since it's only ever used once, right after a credential change, and never
+        needs to be typed casually).
+     3. Save and let Render redeploy.
+     4. After redeploy, check the Logs tab for the new startup warning -- if `OWNER_PIN` is
+        now set properly, the warning added in this entry will NOT appear; if it still
+        appears, the env var still isn't taking effect and needs another look.
+
+     **No calculation formula, no other config value, and no other file was touched by this
+     entry** -- scope was exactly B3's log-visibility assist.
 
      **Commit hash:** pending -- not yet pushed. Once Raahi completes the zip+Termux push
      workflow (see the section at the end of this file), record the resulting commit hash
