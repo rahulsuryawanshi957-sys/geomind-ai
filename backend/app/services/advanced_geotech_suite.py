@@ -105,6 +105,8 @@ directly unit-testable with a SimpleNamespace mock.
 """
 from __future__ import annotations
 
+from app.services.calc_validation import check_common_input_ranges
+
 KG_CM2_TO_T_M2 = 10.0  # 1 kg/cm2 = 10 t/m2 -- unit note lives here, not silently baked into a formula elsewhere
 
 MODULE_REGISTRY: dict[str, dict] = {
@@ -298,6 +300,13 @@ def assemble_module_response(
         status = "calculated"
 
     warnings = list((engine_output or {}).get("warnings", []) or [])
+    # Audit-B2 fix (31 Aug 2026 full-codebase audit finding B2) -- same
+    # fix/reasoning as foundation_design_suite.py's own assemble_module_
+    # response: this Suite never ran user_inputs through the shared
+    # implausible-value checker every /api/calculators/* endpoint already
+    # gets. Uses the same already-tested function, adds to the warnings
+    # list already being assembled here, changes no existing warning.
+    warnings += check_common_input_ranges(user_inputs)
     if module_key == "ground_improvement" and engine_output and engine_output.get("errors"):
         # run_ground_improvement's own convention: partial success across its
         # 4 independent sub-tools is reported via an `errors` list alongside

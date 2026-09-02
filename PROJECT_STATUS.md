@@ -545,13 +545,14 @@ foundation combinations, in ~1 hour instead of a full day. Phases:
     own request even though no numbered "Step 17" exists in this document — ask Raahi to
     confirm whether a Step 17 happened elsewhere before assuming it was skipped.**
 14. **🔶 IN PROGRESS — Independent Full-Codebase Audit + fixing its HIGH findings one at a
-    time, started 31 Aug 2026.** See entry #120 above for B1 (login rate-limiting/lockout) --
-    **DONE**. Three more HIGH findings from the same audit remain **OPEN**: B2 (QA/QC
-    range-checking not wired into Foundation Design Suite / Advanced Geotech Suite), B3
-    (confirm live `OWNER_PIN` is actually set on Render -- not a code fix), B4 (Chat/Clause
-    Finder's hallucination grounding is prompt-only, unlike AI Advisor's structural one).
-    **Ask Raahi which of B2/B3/B4 to pick up next, or whether priorities have changed**, rather
-    than assuming the original audit's order still applies.
+    time, started 31 Aug 2026.** See entry #120 for B1 (login rate-limiting/lockout) --
+    **DONE, pushed** (`9ec6dfc`). See entry #121 for B2 (QA/QC range-checking wired into
+    Foundation Design Suite / Advanced Geotech Suite) -- **DONE, not yet pushed**. Two more
+    HIGH findings from the same audit remain **OPEN**: B3 (confirm live `OWNER_PIN` is
+    actually set on Render -- not a code fix), B4 (Chat/Clause Finder's hallucination
+    grounding is prompt-only, unlike AI Advisor's structural one). **Ask Raahi which of
+    B3/B4 to pick up next, or whether priorities have changed**, rather than assuming the
+    original audit's order still applies.
 
 If you're picking this up fresh: **ask Raahi which phase they're on** before assuming:
 they may have skipped ahead or asked for something adjacent (this has happened before —
@@ -6845,6 +6846,93 @@ scoped).
        other frontend page was touched by this entry** -- scope was exactly B1 (plus the two
        directly-necessary related fixes above, both needed to make B1's own message actually
        reach the user).
+
+     **Commit hash:** `9ec6dfc` -- pushed 31 Aug 2026 (8 files changed, 411 insertions(+),
+     6 deletions(-); new files `backend/app/services/lockout_logic.py` and
+     `backend/tests/test_login_lockout.py`). Confirmed pushed to `main` on
+     `github.com/rahulsuryawanshi957-sys/geomind-ai` (`c2e3978..9ec6dfc`), Render should have
+     auto-redeployed both services from this commit.
+
+121. **Independent Full-Codebase Audit -- Fix B2 (QA/QC range-checking not wired into the two
+     newer Suites), 31 Aug 2026, commit pending (zip + Termux push workflow, not yet pushed
+     as of this writing).**
+
+     Second of the audit's four HIGH findings (see entry #120 for B1, already done and
+     pushed). **B2: `check_common_input_ranges()` (the shared, already-tested "does this
+     value look physically implausible" checker from Step 9 -- e.g. flags a friction angle
+     over 55 degrees, a factor of safety below 1.0) was never called by
+     `foundation_design_suite.py` or `advanced_geotech_suite.py`'s own
+     `assemble_module_response()`, even though it's already wired into `/api/calculators/*`
+     (via `_finalize_result` in `app/routers/calculators.py`, Step 9) and the AI Advisor.**
+     Meaning Pile Group, Rock Socket, Lateral Pile, Well Foundation, Retaining Wall,
+     Liquefaction, Ground Improvement, and Rock Analysis -- everything routed through these
+     two Suite files -- could take a physically implausible input (e.g. phi_deg=80,
+     fos_compression=0.5) and return a calculated result with zero warning, while the exact
+     same input via the older calculator endpoints would already have been flagged.
+
+     **Fix, both files, identical pattern, zero calculation-engine changes:**
+     - Added `from app.services.calc_validation import check_common_input_ranges` at the top
+       of both `app/services/foundation_design_suite.py` and
+       `app/services/advanced_geotech_suite.py` -- safe as a top-level import (not deferred
+       like this project's DB-touching imports) because `calc_validation.py` itself has zero
+       imports of its own -- confirmed by reading it -- so it can't drag in `sqlalchemy` or
+       break either file's existing DB-free-core/DB-touching-orchestrator split (the same
+       split `ai_advisor.py`, Step 10, established and these two Suites already follow).
+     - In both files' `assemble_module_response()`, added one line --
+       `warnings += check_common_input_ranges(user_inputs)` -- immediately after the existing
+       `warnings = list((engine_output or {}).get("warnings", []) or [])` line, so it ADDS to
+       whatever warnings the reused engine already produced (plus each Suite's own
+       module-specific notes, e.g. retaining_wall's/ground_improvement's "not auto-sourced by
+       design" warnings) rather than replacing anything.
+     - No new range-checking logic was written anywhere -- this only wires up the one
+       already-tested, already-shared function everything else already used. Uses the exact
+       same function, so its own known, honest limitation carries over unchanged: it silently
+       skips any input field name it doesn't recognize (documented in `calc_validation.py`'s
+       own docstring as deliberate -- guessing a range for an unrecognized field risks a
+       false, misleading warning, worse than no warning) -- so a Suite module using field
+       names outside `calc_validation.py`'s `SUFFIX_RANGES`/`EXACT_NAME_RANGES` tables (most
+       already-suffixed fields like `phi_deg`/`fos_compression`/`cohesion_t_m2` ARE covered;
+       a few short un-suffixed retaining-wall-style names are covered via
+       `EXACT_NAME_RANGES`) still gets no warning for that specific field, same partial-
+       coverage honesty as the original Step 9 rollout.
+
+     **New test file `tests/test_step18b_audit_b2_qaqc_wiring.py`** -- 6 assertions, calling
+     `assemble_module_response()` directly (it's a pure function, no DB/mock object needed,
+     unlike `run_foundation_design`/`run_advanced_geotech_analysis` themselves which still
+     can't be tested in this sandbox per Step 18's own entry): confirms an implausible
+     `phi_deg`/`fos_compression` value now produces a warning in both Suites, confirms a
+     plausible value produces NO false-positive warning, confirms each Suite's own
+     pre-existing module-specific warning (retaining_wall's/ground_improvement's
+     "not auto-sourced" notes) is still present alongside the new one (i.e. the fix ADDS,
+     never REPLACES), and confirms the "not_available" early-return path (a module simply
+     not built yet, e.g. `raft_foundation`) is untouched by this change since it returns
+     before the warnings-assembly code this fix touched is ever reached. **All 6 pass**,
+     actually run this session via the same sandbox pytest-stub used throughout this project.
+
+     **Full regression re-run after this fix, zero unrelated failures:** every existing test
+     file re-run fresh this session, actual per-file tally: `test_ai_advisor.py` 8,
+     `test_batch_analysis.py` 46, `test_batch_method_selection.py` 16,
+     `test_configurations.py` 24, `test_foundation_design_suite.py` 10,
+     `test_login_lockout.py` 7, `test_report_generator.py` 17,
+     `test_step13_exact_pair_length.py` 10, `test_step16_integration.py` 7,
+     `test_step18b_audit_b2_qaqc_wiring.py` 6, `test_step8_hardening.py` 11,
+     `test_traceability.py` 21 -- **183 backend assertions total across these 12 files, 0
+     failures.** No frontend file was touched by this entry (B2 is backend-only), so no new
+     `tsc` check was needed beyond re-confirming the full backend tree still compiles clean
+     via `python3 -m py_compile`.
+
+     **Honestly could NOT be tested in this sandbox:** the full `/api/foundation-design/run`
+     and `/api/advanced-geotech/run` HTTP request/response cycle end-to-end (needs a real
+     SQLAlchemy session, same standing limitation as every DB-touching path in this project).
+     `assemble_module_response()` itself -- the actual function this fix changed -- WAS
+     directly tested (see above); what couldn't be tested is only the DB-lookup/orchestration
+     layer around it, which this fix didn't touch. **Raahi should spot-check live:** run any
+     Foundation Design Suite or Advanced Geotech Suite module (via `/docs` or the app) with a
+     deliberately implausible value (e.g. `phi_deg: 80`) and confirm a warning now appears in
+     the response that didn't appear before this fix.
+
+     **No calculation formula, no existing warning, and no other file was touched by this
+     entry** -- scope was exactly B2.
 
      **Commit hash:** pending -- not yet pushed. Once Raahi completes the zip+Termux push
      workflow (see the section at the end of this file), record the resulting commit hash

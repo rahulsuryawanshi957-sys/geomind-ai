@@ -77,6 +77,8 @@ they're a first-class part of THIS module's brief too):
 """
 from __future__ import annotations
 
+from app.services.calc_validation import check_common_input_ranges
+
 # ---------------------------------------------------------------------------
 # Module registry -- the single source of truth for what this Suite can run,
 # what it needs, and (for borehole-aware modules) which borehole fields it
@@ -421,6 +423,18 @@ def assemble_module_response(
         status = "calculated"
 
     warnings = list((engine_output or {}).get("warnings", []) or [])
+    # Audit-B2 fix (31 Aug 2026 full-codebase audit finding B2): this Suite
+    # never ran user_inputs through calc_validation.check_common_input_
+    # ranges -- the same implausible-value check every /api/calculators/*
+    # endpoint already gets via _finalize_result in app/routers/
+    # calculators.py (Step 9). A physically implausible input (e.g. phi=80
+    # degrees, a negative unit weight) previously produced a calculated
+    # result here with no warning at all, while the identical input via
+    # the older calculator endpoints would have been flagged. Uses the
+    # SAME shared, already-tested function -- no new range logic written,
+    # no existing calculator's warnings touched, this only adds to the
+    # list already being assembled on the next line.
+    warnings += check_common_input_ranges(user_inputs)
     if module_key == "retaining_wall":
         warnings.append(
             "This module is not auto-sourced from borehole data by design (matches the original workbook's "
