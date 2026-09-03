@@ -81,6 +81,18 @@ export default function ClauseFinder() {
           ) : (
             <>
               <div className="gm-prose whitespace-pre-wrap">{result.explanation}</div>
+              {/* Audit-B4 fix (31 Aug 2026): result.unverified_clause_citations
+                  comes from app/services/citation_verification.py -- clause
+                  numbers the answer above cites that couldn't be traced back
+                  to the actual retrieved text. Shown as a distinct warning
+                  rather than silently trusting the page's own "never invents
+                  a clause number" claim (previously just a prompt instruction,
+                  not something the UI could ever have actually confirmed). */}
+              {result.unverified_clause_citations?.length > 0 && (
+                <div className="mt-3 px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-200 text-[12px]">
+                  Couldn't confirm clause {result.unverified_clause_citations.join(', ')} against the retrieved text above -- double-check this against the source document before relying on it.
+                </div>
+              )}
               <div className="mt-3 border-t border-white/[0.06] pt-3 space-y-1">
                 {result.sources.map((s: any, i: number) => (
                   <div key={i} className="text-xs text-slate-500">{s.code_designation || s.filename} {s.page_number ? `· page ${s.page_number}` : ''} {s.clause_number ? `· clause ${s.clause_number}` : ''}</div>

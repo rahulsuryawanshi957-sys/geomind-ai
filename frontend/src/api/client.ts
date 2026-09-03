@@ -44,7 +44,10 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 export type ChatStreamEvent =
   | { type: 'text'; content: string }
-  | { type: 'done'; conversation_id: string; citations: any[]; found_in_documents: boolean }
+  // Audit-B4 fix (31 Aug 2026): unverified_clause_citations comes from
+  // app/services/citation_verification.py -- see Chat.tsx for how it's
+  // shown.
+  | { type: 'done'; conversation_id: string; citations: any[]; found_in_documents: boolean; unverified_clause_citations?: string[] }
   | { type: 'error'; message: string }
 
 // Reads a Server-Sent Events response chunk by chunk and yields each parsed

@@ -14,6 +14,10 @@ interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
   citations?: Citation[]
+  // Audit-B4 fix (31 Aug 2026): see api/client.ts's ChatStreamEvent and
+  // app/services/citation_verification.py (backend) -- clause numbers this
+  // answer cited that couldn't be traced back to the retrieved text.
+  unverifiedClauses?: string[]
   pinned?: boolean
   bookmarked?: boolean
   feedback?: 'up' | 'down' | null
@@ -80,7 +84,7 @@ export default function Chat() {
           setLastCitations(event.citations || [])
           setMessages((m) => {
             const next = [...m]
-            next[next.length - 1] = { ...next[next.length - 1], content: accumulated, citations: event.citations, feedback: null }
+            next[next.length - 1] = { ...next[next.length - 1], content: accumulated, citations: event.citations, unverifiedClauses: event.unverified_clause_citations, feedback: null }
             return next
           })
         } else if (event.type === 'error') {
@@ -212,6 +216,16 @@ export default function Chat() {
                             ))}
                           </div>
                         )}
+                      </div>
+                    )}
+
+                    {/* Audit-B4 fix (31 Aug 2026): a non-blocking warning
+                        when the answer cited a clause number that couldn't
+                        be traced back to the sources shown above -- see
+                        app/services/citation_verification.py. */}
+                    {m.unverifiedClauses && m.unverifiedClauses.length > 0 && (
+                      <div className="mt-2 px-3 py-2 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-200 text-[11px]">
+                        Couldn't confirm clause {m.unverifiedClauses.join(', ')} against the sources above -- double-check this against the source document before relying on it.
                       </div>
                     )}
 

@@ -37,6 +37,12 @@ class ChatResponse(BaseModel):
     answer: str
     citations: list[Citation]
     found_in_documents: bool
+    # Audit-B4 fix (31 Aug 2026): clause numbers the answer cites that
+    # couldn't be traced back to the retrieved chunks shown to the model --
+    # see app/services/citation_verification.py for the full reasoning.
+    # Empty list in the overwhelming majority of real answers; a non-empty
+    # list is a warning, not a block -- the answer is still returned.
+    unverified_clause_citations: list[str] = []
 
 
 class SearchRequest(BaseModel):

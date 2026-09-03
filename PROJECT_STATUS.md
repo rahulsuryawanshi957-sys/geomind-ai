@@ -544,16 +544,19 @@ foundation combinations, in ~1 hour instead of a full day. Phases:
     was changed. **If you're picking this up fresh: this was numbered "Step 18" per Raahi's
     own request even though no numbered "Step 17" exists in this document — ask Raahi to
     confirm whether a Step 17 happened elsewhere before assuming it was skipped.**
-14. **🔶 IN PROGRESS — Independent Full-Codebase Audit + fixing its HIGH findings one at a
-    time, started 31 Aug 2026.** See entry #120 for B1 (login rate-limiting/lockout) --
-    **DONE, pushed** (`9ec6dfc`). See entry #121 for B2 (QA/QC range-checking wired into
-    Foundation Design Suite / Advanced Geotech Suite) -- **DONE, not yet pushed**. See entry
-    #122 for B3 (`OWNER_PIN` default) -- **code-level assist DONE (startup log warning), not
-    yet pushed; the actual fix (setting OWNER_PIN for real in Render) still needs Raahi
-    herself, see entry #122's own checklist**. One more HIGH finding remains **OPEN**: B4
-    (Chat/Clause Finder's hallucination grounding is prompt-only, unlike AI Advisor's
-    structural one). **Ask Raahi whether to pick up B4 next, or whether priorities have
-    changed**, rather than assuming the original audit's order still applies.
+14. **✅ DONE (code-side) — Independent Full-Codebase Audit + fixing its four HIGH findings,
+    31 Aug 2026.** See entry #120 for B1 (login rate-limiting/lockout) -- **DONE, pushed**
+    (`9ec6dfc`). See entry #121 for B2 (QA/QC range-checking wired into Foundation Design
+    Suite / Advanced Geotech Suite) -- **DONE, not yet pushed**. See entry #122 for B3
+    (`OWNER_PIN` default) -- **code-level assist DONE (startup log warning), not yet pushed;
+    the actual fix (setting OWNER_PIN for real in Render) still needs Raahi herself, see
+    entry #122's own checklist**. See entry #123 for B4 (structural clause-citation
+    verification for Chat/Clause Finder) -- **DONE, not yet pushed**. All four HIGH findings
+    from the original audit are now code-addressed; B2/B3/B4's changes still need the
+    zip+Termux push workflow. **If you're picking this up fresh: ask Raahi whether B2+B3+B4
+    have been pushed yet (entries #121-123 each say "pending" until she confirms), and
+    whether she wants to revisit any of the MEDIUM/LOW findings from the original audit
+    (delivered in-conversation, not duplicated in this file) next.**
 
 If you're picking this up fresh: **ask Raahi which phase they're on** before assuming:
 they may have skipped ahead or asked for something adjacent (this has happened before —
@@ -6995,6 +6998,119 @@ scoped).
 
      **No calculation formula, no other config value, and no other file was touched by this
      entry** -- scope was exactly B3's log-visibility assist.
+
+     **Commit hash:** pending -- not yet pushed. Once Raahi completes the zip+Termux push
+     workflow (see the section at the end of this file), record the resulting commit hash
+     here.
+
+123. **Independent Full-Codebase Audit -- Fix B4 (structural clause-citation verification for
+     Chat/Clause Finder), 31 Aug 2026, commit pending (zip + Termux push workflow, not yet
+     pushed as of this writing).**
+
+     Fourth and last of the audit's four HIGH findings (see entry #120 for B1, #121 for B2,
+     #122 for B3 -- all done). **B4: the general Chat/Clause Finder path's anti-hallucination
+     controls are prompt-based only** -- `app/services/llm.py`'s `SYSTEM_PROMPT` rule 3
+     ("NEVER invent a clause number...") is an INSTRUCTION to Gemini, not a code-enforced
+     guarantee, unlike the AI Advisor path (`ai_advisor.py`, Step 10) which structurally
+     cannot invent a number because it only ever narrates numbers already sitting in a JSON
+     dict handed to it. Free-text Chat and Clause Finder are the one place in this app where
+     the model genuinely composes prose from a prompt rather than filling in a template
+     around pre-computed facts, so a prompt-only rule was this app's only defense there.
+
+     **Fix: a new, dependency-free, unit-tested module that checks the model's own rule
+     AFTER the fact, rather than only asking it to follow the rule.**
+     - **New file `app/services/citation_verification.py`** -- `extract_cited_clauses(text)`
+       pulls out anything matching "Clause 4.1.1" / "Cl. 7.2" / "clause 5.6" (case-
+       insensitive, requires the word immediately before the number so it doesn't
+       false-positive on ordinary prose like "this clause of the design..."). Zero imports
+       of its own (no sqlalchemy, no fastapi) -- deliberately, so it's the one new file in
+       this whole entry that's directly unit-testable in this no-network sandbox with no
+       caveats at all. `verify_cited_clauses(answer_text, chunks)` then checks whether each
+       cited clause number is traceable to what was ACTUALLY retrieved and shown to the
+       model -- either as a substring of a retrieved chunk's raw text, or matching a
+       chunk's own recorded `clause_number` metadata field -- and returns the subset that
+       isn't traceable to either.
+     - **Deliberately non-blocking, same pattern as `calc_validation`'s Step 9 warnings and
+       every Suite's own missing-data notes:** this module can prove a citation is
+       UNTRACEABLE, but can't know the right clause number, so a false positive is possible
+       (e.g. differently-formatted spacing in a real match) -- the result is surfaced as a
+       warning, the answer is still returned either way, never withheld or auto-corrected.
+     - **Deliberately NOT wired into `answer_as_ai_advisor()`** -- that path is already
+       structurally safe by construction (Step 10), so running this text-pattern check there
+       would only ever produce false positives from AI Advisor's own summarizing phrasing,
+       never catch a real issue that couldn't happen there anyway.
+     - **Wired into three places:** `app/routers/chat.py`'s streaming `/api/chat` endpoint
+       (checked once the full answer has been assembled, right before the final SSE "done"
+       event -- doesn't touch the already-streamed text, just adds
+       `unverified_clause_citations` to the done payload plus a server log line), its
+       non-streaming `/api/chat/sync` twin (same check, added as a new
+       `unverified_clause_citations: list[str] = []` field on `ChatResponse` in
+       `app/schemas.py`), and `app/routers/clause_finder.py`'s `find_clause()` (arguably the
+       single most important place for this check -- Clause Finder's whole purpose is
+       returning a trustworthy clause number, so an unverifiable one there is more misleading
+       than anywhere else in the app).
+     - **Frontend surfaced in both places that call these endpoints, non-blocking amber
+       warning banners, same visual pattern Step 18's own error-banners already
+       established:** `ClauseFinder.tsx` shows "Couldn't confirm clause X against the
+       retrieved text above -- double-check this against the source document" when
+       `unverified_clause_citations` is non-empty; `Chat.tsx` shows the same warning under
+       any assistant message with a non-empty list (new `unverifiedClauses` field on the
+       message state, threaded through from the SSE "done" event's new field, itself added to
+       `ChatStreamEvent`'s type union in `api/client.ts`).
+     - **No change to `SYSTEM_PROMPT`, no change to any existing calculation/report/RAG
+       logic, no change to what the model is asked to do** -- this entry adds a check AFTER
+       the model answers, nothing about the prompt or retrieval pipeline itself.
+
+     **New test file `tests/test_step18c_audit_b4_citation_verification.py`** -- 14
+     assertions, and unusually for this project's newer test files, NO honest-limitation
+     caveat is needed here: `citation_verification.py` has zero external dependencies, so
+     every public function it exposes was directly tested, not just a pure sub-piece of a
+     larger DB-touching function. Covers: simple/abbreviated/case-insensitive citation
+     extraction, no-false-positive on ordinary "clause" prose mentions, multiple distinct
+     clauses in first-seen order, empty/None-safe input, a clause verified via chunk text, a
+     clause verified via chunk metadata instead of text, an unverifiable clause correctly
+     flagged, a mix of verified+unverified in one answer, no citation in the answer at all
+     (returns empty regardless of chunks), the "no chunks retrieved at all" case (arguably the
+     most important one -- any citation in that case is automatically unverifiable, which is
+     exactly the scenario `SYSTEM_PROMPT` rule 2 already says should produce "I could not
+     find this in your uploaded documents" instead), and malformed/incomplete chunk dicts
+     never crashing the check. **All 14 pass.**
+
+     **Full regression re-run after this fix, zero unrelated failures:** every existing test
+     file re-run fresh this session -- **197 backend assertions across 13 files, 0 failures**
+     (`test_ai_advisor.py` 8, `test_batch_analysis.py` 46, `test_batch_method_selection.py`
+     16, `test_configurations.py` 24, `test_foundation_design_suite.py` 10,
+     `test_login_lockout.py` 7, `test_report_generator.py` 17,
+     `test_step13_exact_pair_length.py` 10, `test_step16_integration.py` 7,
+     `test_step18b_audit_b2_qaqc_wiring.py` 6, `test_step18c_audit_b4_citation_verification.py`
+     14, `test_step8_hardening.py` 11, `test_traceability.py` 21). Full backend tree
+     re-confirmed clean via `python3 -m py_compile`. Frontend syntax-checked (`tsc
+     --ignoreConfig --noEmit --skipLibCheck --jsx react-jsx`) across the full `src/` tree,
+     zero `TS1xxx` errors introduced by the three touched files (`chat.py`'s frontend
+     counterpart `Chat.tsx`, `ClauseFinder.tsx`, `api/client.ts`).
+
+     **Honestly could NOT be tested in this sandbox:** the full `/api/chat`,
+     `/api/chat/sync`, and `/api/clause-finder` HTTP request/response cycles end-to-end
+     (need a real SQLAlchemy session and a live Gemini call, same standing limitation as
+     every DB/LLM-touching path in this project). What was directly tested is the actual new
+     logic this fix added (`citation_verification.py` itself, fully, with no caveat) -- what
+     couldn't be tested is only the routing/wiring around it, which is a straightforward,
+     small amount of new code per router (confirmed correct by reading, consistent with how
+     every other router-level fix in this project's audit has had to be verified).
+     **Raahi should spot-check live:** ask Chat or Clause Finder a question where you can see
+     the retrieved sources, and confirm the amber warning does NOT appear for a normal,
+     correctly-cited answer (checking there's no false-positive noise in everyday use) --
+     seeing it fire on a genuinely wrong citation is harder to engineer as a live test since
+     it requires the model to actually misbehave, which is by definition not reliably
+     reproducible on demand.
+
+     **Audit complete: all four HIGH findings (B1-B4) from the 31 Aug 2026 full-codebase
+     audit are now addressed.** B1, B2, B4 are code fixes done in this sandbox awaiting push;
+     B3's code-level assist is done awaiting push, but its actual resolution (setting
+     `OWNER_PIN` for real in Render) still needs Raahi to do herself -- see entry #122's own
+     checklist. The MEDIUM/LOW findings and full VERIFIED list from the original audit
+     (delivered in-conversation, not duplicated in this file) remain as recorded then; none
+     were revisited in this entry.
 
      **Commit hash:** pending -- not yet pushed. Once Raahi completes the zip+Termux push
      workflow (see the section at the end of this file), record the resulting commit hash

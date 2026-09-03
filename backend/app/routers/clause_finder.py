@@ -16,6 +16,7 @@ from app.models import Document
 from app.schemas import ClauseFinderRequest
 from app.rag.retrieval import retrieve
 from app.services.llm import answer_question
+from app.services.citation_verification import verify_cited_clauses
 from app.config import logger
 
 router = APIRouter(prefix="/api/clause-finder", tags=["clause-finder"])
@@ -78,9 +79,20 @@ def find_clause(req: ClauseFinderRequest):
         return {"found": False, "message": message}
 
     explanation = answer_question(question, chunks, engineering_mode=True)
+
+    # Audit-B4 fix (31 Aug 2026 full-codebase audit finding B4) -- Clause
+    # Finder is exactly the path where an unverifiable clause citation
+    # would be most misleading (the whole point of this feature is finding
+    # a trustworthy clause number), so this check matters here even more
+    # than in general Chat. See app/services/citation_verification.py.
+    unverified = verify_cited_clauses(explanation, chunks)
+    if unverified:
+        logger.warning(f"[clause-finder] Answer cites clause number(s) not found in retrieved context: {unverified}")
+
     return {
         "found": True,
         "explanation": explanation,
+        "unverified_clause_citations": unverified,
         "sources": [
             {
                 "filename": c["filename"],

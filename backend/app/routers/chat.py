@@ -7,6 +7,7 @@ from app.models import Conversation, Message
 from app.schemas import ChatRequest, ChatResponse, Citation
 from app.rag.retrieval import retrieve
 from app.services.llm import answer_question, answer_question_stream
+from app.services.citation_verification import verify_cited_clauses
 from app.config import logger
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
@@ -68,11 +69,22 @@ def chat(req: ChatRequest, db: Session = Depends(get_db)):
         db.add_all([user_msg, assistant_msg])
         db.commit()
 
+        # Audit-B4 fix (31 Aug 2026): checks whether every clause number
+        # the model just cited is actually traceable to the chunks it was
+        # shown -- see app/services/citation_verification.py. Non-blocking:
+        # the answer above has already been streamed and saved either way,
+        # this only adds a warning flag to the final event so the frontend
+        # can surface it if the list isn't empty.
+        unverified = verify_cited_clauses(answer, chunks)
+        if unverified:
+            logger.warning(f"[chat] Answer cites clause number(s) not found in retrieved context: {unverified}")
+
         yield _sse(
             "done",
             conversation_id=conv.id,
             citations=[c.model_dump() for c in citations],
             found_in_documents=len(chunks) > 0,
+            unverified_clause_citations=unverified,
         )
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
@@ -102,6 +114,12 @@ def chat_sync(req: ChatRequest, db: Session = Depends(get_db)):
     chunks = retrieve(req.question, category=req.category_filter)
     answer = answer_question(req.question, chunks, engineering_mode=req.engineering_mode, history=history)
 
+    # Audit-B4 fix (31 Aug 2026) -- see the streaming endpoint above and
+    # app/services/citation_verification.py for the full reasoning.
+    unverified = verify_cited_clauses(answer, chunks)
+    if unverified:
+        logger.warning(f"[chat/sync] Answer cites clause number(s) not found in retrieved context: {unverified}")
+
     citations = [
         Citation(filename=c["filename"], code_designation=c.get("code_designation"), page_number=c["page_number"],
                   clause_number=c["clause_number"], category=c["category"], score=c["score"])
@@ -121,4 +139,5 @@ def chat_sync(req: ChatRequest, db: Session = Depends(get_db)):
         answer=answer,
         citations=citations,
         found_in_documents=len(chunks) > 0,
+        unverified_clause_citations=unverified,
     )
