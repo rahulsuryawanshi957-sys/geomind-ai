@@ -10,6 +10,7 @@ export default function LabDataImport() {
   const [phase, setPhase] = useState<UploadPhase>('idle')
   const [progress, setProgress] = useState(0)
   const [warnings, setWarnings] = useState<string[]>([])
+  const [projectNotes, setProjectNotes] = useState<string[]>([])
   const [error, setError] = useState('')
   const [duplicateFile, setDuplicateFile] = useState<File | null>(null)
   const [expanded, setExpanded] = useState<string | null>(null)
@@ -20,7 +21,7 @@ export default function LabDataImport() {
   useEffect(() => { load() }, [])
 
   async function handleUpload(file: File, force = false) {
-    setPhase('uploading'); setProgress(0); setError(''); setWarnings([]); setDuplicateFile(null)
+    setPhase('uploading'); setProgress(0); setError(''); setWarnings([]); setProjectNotes([]); setDuplicateFile(null)
     try {
       const res = await api.uploadLabData(file, {
         force,
@@ -31,6 +32,7 @@ export default function LabDataImport() {
         onProgress: (pct) => { setProgress(pct); if (pct >= 100) setPhase('processing') },
       })
       setWarnings(res.warnings || [])
+      setProjectNotes(res.project_notes || [])
       setPhase('done')
       await load()
     } catch (e: any) {
@@ -88,6 +90,21 @@ export default function LabDataImport() {
       {error && (
         <div className="glass p-4 mb-5 border-rose-500/30 text-sm text-rose-400 flex items-start gap-2">
           <AlertTriangle size={16} className="shrink-0 mt-0.5" /> {error}
+        </div>
+      )}
+
+      {/* Automation fix (3 Sep 2026): project_notes is deliberately shown
+          separately from the amber "some rows had issues" box below --
+          "created new project X" / "linked to existing project X" is
+          confirmation that automation worked, not a problem, so it gets a
+          calmer, distinct treatment (violet, matching this page's own
+          accent color) rather than looking like something went wrong. */}
+      {projectNotes.length > 0 && (
+        <div className="glass p-4 mb-5 border-violet-500/30 text-sm">
+          <div className="text-violet-400 flex items-center gap-2 mb-2 font-medium"><FlaskConical size={15} /> Project linking</div>
+          <ul className="text-xs text-slate-400 space-y-1 list-disc list-inside">
+            {projectNotes.map((n, i) => <li key={i}>{n}</li>)}
+          </ul>
         </div>
       )}
 
@@ -179,8 +196,23 @@ export default function LabDataImport() {
 
       <div className="glass p-4 mt-5 text-xs text-slate-500">
         <span className="text-violet-400 font-medium">What's next: </span>
-        these saved profiles will feed directly into the Calculators (auto-filling shear/settlement SBC
-        inputs) and a batch runner that checks many footing sizes at once — coming in the next update.
+        {/* Automation fix (3 Sep 2026, "lab sheet -> report" pipeline
+            diagnosis): this used to say "these saved profiles will feed
+            directly into the Calculators... and a batch runner... coming
+            in the next update" -- actively wrong and misleading, since
+            both already exist and have for a long time (Calculators/Batch
+            Analysis auto-fill from any uploaded borehole today, no
+            project link needed at all). Left uncorrected, this told every
+            person landing on this page that a working feature wasn't
+            ready yet. Replaced with what's actually true right now, plus
+            the one manual step this upload doesn't (and, per its own
+            "no project name in the sheet" case, sometimes still can't)
+            do automatically. */}
+        these saved profiles already feed straight into <a href="#/batch-analysis" className="text-violet-400 hover:underline">Batch Analysis</a> and
+        the individual <a href="#/calculators" className="text-violet-400 hover:underline">Calculators</a> — pick a borehole there and its soil layers
+        auto-fill, no re-typing needed. If the sheet had a Project Name, this borehole is now
+        linked to that project automatically (see the note above if it wasn't, or if it landed
+        under the wrong project — Projects → open project → unlink/relink fixes that).
       </div>
     </div>
   )

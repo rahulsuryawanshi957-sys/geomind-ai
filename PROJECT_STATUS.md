@@ -557,6 +557,18 @@ foundation combinations, in ~1 hour instead of a full day. Phases:
     have been pushed yet (entries #121-123 each say "pending" until she confirms), and
     whether she wants to revisit any of the MEDIUM/LOW findings from the original audit
     (delivered in-conversation, not duplicated in this file) next.**
+15. **✅ DONE (code-side) — "Lab sheet upload -> direct report" pipeline diagnosis +
+    automation fixes, 3 Sep 2026.** See entry #124 for the full writeup: Batch Analysis's own
+    quick per-borehole report was already fully automated (no project link needed, confirmed
+    unchanged); the full multi-section Project Report required a manual "link borehole to
+    project" step on EVERY upload until this entry -- lab-data upload now auto-links to a
+    matching existing project (exact name match, case-insensitive) or auto-creates one, never
+    silently, always reported back. Also fixed `LabReports.tsx`'s stale/wrong footer text
+    that claimed Calculators/batch integration was "coming in the next update" when both
+    have worked for a long time. **Not yet pushed** -- if you're picking this up fresh, ask
+    Raahi whether entry #124's changes have been pushed, and whether the live-verification
+    steps listed there (re-uploading a sheet with a matching vs. new project name) have been
+    done.
 
 If you're picking this up fresh: **ask Raahi which phase they're on** before assuming:
 they may have skipped ahead or asked for something adjacent (this has happened before —
@@ -7111,6 +7123,117 @@ scoped).
      checklist. The MEDIUM/LOW findings and full VERIFIED list from the original audit
      (delivered in-conversation, not duplicated in this file) remain as recorded then; none
      were revisited in this entry.
+
+     **Commit hash:** pending -- not yet pushed. Once Raahi completes the zip+Termux push
+     workflow (see the section at the end of this file), record the resulting commit hash
+     here.
+
+124. **"Lab sheet upload -> direct report" pipeline diagnosis + automation fixes, 3 Sep 2026,
+     commit pending (zip + Termux push workflow, not yet pushed as of this writing).**
+
+     Raahi asked for a full diagnosis of the whole app specifically around "upload the final
+     lab sheet -> report gets made directly" and wanted the friction found actually fixed,
+     with the goal of the whole thing running on automation. Traced the ENTIRE pipeline:
+     Excel upload -> `BoreholeProfile`/`SoilLayer` creation -> Project linking ->
+     calculations -> report generation, reading every layer rather than trusting any prior
+     step's own "done" claim (same independent-audit discipline as the 31 Aug 2026 full
+     audit, entries #120-123).
+
+     **What was ALREADY fully automated, confirmed working, nothing changed:** Batch
+     Analysis's own quick per-borehole report (`POST /api/reports/auto-generate`, called from
+     `BatchAnalysis.tsx`'s "Generate Report" button) needs NO project link at all -- upload a
+     sheet, pick the borehole in Batch Analysis, run a batch, click Generate Report, get a
+     DOCX immediately. This path was already a genuine one-sitting, sheet-to-report
+     experience before this entry.
+
+     **Real gap #1 found and fixed: the full, multi-section Project Report
+     (`POST /api/reports/project/{id}/export` -- site investigation, code references, every
+     saved calculation compiled together) required a separate manual "link this borehole to
+     a project" trip every single time, for every single upload, with zero exception.**
+     `app/routers/lab_data.py`'s `upload_lab_data()` stored the sheet's Project Name as free
+     text (`BoreholeProfile.project_name`) but never touched `project_id` -- the STRUCTURED
+     link `build_structured_report()` (and every dashboard feature) actually reads (confirmed
+     by reading `app/models.py`'s own field comment: "`project_id`... set via the Projects
+     module's link/unlink endpoints; NULL means not yet assigned" -- upload was never one of
+     those endpoints). This was the single largest, and completely avoidable, manual step
+     between "upload the filled sheet" and "the full report reflects it."
+
+     **Fix, `app/routers/lab_data.py`'s `upload_lab_data()`, per unique project_name in the
+     upload (cached across a multi-borehole sheet so all boreholes naming the same project
+     land on the SAME project row, not one each):**
+     - Blank/missing project_name -> unchanged, `project_id` stays NULL (nothing safe to link
+       to automatically).
+     - Matches an existing `Project.name` case-insensitively (`Project.name.ilike(raw_name)`,
+       exact match on the trimmed name only -- deliberately never fuzzy, since a fuzzy match
+       risks silently filing real client data under the wrong project, worse than asking
+       once) -> auto-linked.
+     - No match -> a new `Project` is created (name = the sheet's Project Name,
+       `project_code` = the sheet's Project Number if given) and the borehole is linked to it
+       immediately.
+     - Every outcome is reported back in a NEW, separate `project_notes` field on the upload
+       response (deliberately not mixed into the existing `warnings` field -- "created/linked
+       to project X" is confirmation the automation worked, not a problem, so it doesn't
+       belong in the same amber "some rows had issues" bucket the frontend already uses for
+       genuine data-quality warnings). This is never a silent decision: if it guesses wrong
+       (e.g. two differently-spelled names for what was meant to be the same project), it's
+       visible immediately in this list and fixable via Projects' existing unlink/relink
+       tools -- nothing here is a one-way door.
+     - `BoreholeProfileOut`'s existing `project_id` field (already in `schemas.py`, unused by
+       this endpoint's response until now) is now actually populated in the upload response.
+
+     **Real gap #2 found and fixed: `LabReports.tsx`'s own footer text was actively wrong,**
+     telling every person landing on the Lab Data Import page that Calculators and a "batch
+     runner" were "coming in the next update" -- both have existed and worked for a long time
+     (Batch Analysis, Calculators, and every Foundation/Advanced module already auto-fill
+     from any uploaded borehole, project-linked or not). Left as-is, this told users a
+     working feature wasn't ready, which plausibly explains part of why the manual-linking
+     friction above went unnoticed for this long -- someone reading "coming in the next
+     update" would reasonably not go looking for it. Rewritten to state what's actually true
+     today, plus a clear pointer to what Issue #1's fix does and does not do automatically.
+
+     **Frontend, `LabReports.tsx`:** new `projectNotes` state, populated from the upload
+     response's new `project_notes` field, shown in a distinct violet info box (this page's
+     own accent color, not the amber "issues" color) placed above the existing warnings box
+     -- so "created project X" reads as a calm confirmation, not an alarm.
+
+     **Verified safe for a minimally-filled auto-created Project (name only, no
+     client/location/description/code):** read `Projects.tsx` and `ProjectDashboard.tsx`'s
+     own rendering -- every optional field (`client`, `location`, `description`,
+     `project_code`) is already conditionally rendered (`{p.client && (...)}` etc.), so a
+     project with only a name displays cleanly with no blank-field artifacts or crashes.
+     `borehole_count` on the Projects list is computed fresh per request (a live `len()`/
+     count query in `app/routers/projects.py`, confirmed by reading -- not cached), so a
+     freshly auto-linked borehole shows up immediately, no stale count.
+
+     **Full regression re-run after both fixes, zero unrelated failures:** every existing
+     backend test file re-run fresh this session -- **197 backend assertions across 13
+     files, 0 failures** (unchanged from entry #123's tally -- confirmed no existing test
+     touches `lab_data.py`'s upload endpoint at all, by grep, so this entry's change had
+     nothing to regress against). Full backend tree re-confirmed clean via
+     `python3 -m py_compile`. Frontend syntax-checked across the full `src/` tree, zero
+     `TS1xxx` errors introduced by either touched file (`lab_data.py`'s frontend counterpart
+     `pages/planned/LabReports.tsx`).
+
+     **Honestly could NOT be tested in this sandbox:** the actual `db.query(Project).filter
+     (Project.name.ilike(...))` matching/creation logic needs a real SQLAlchemy session
+     (same standing limitation as every DB-touching path in this project) -- and unlike
+     several of the audit's other fixes, there was no clean way to factor the matching logic
+     into a separately-testable pure function here, since the actual risk surface (SQL
+     `ilike` semantics, flush-before-commit ID availability, the per-upload dict cache
+     correctly reusing one Project across multiple boreholes naming it) is inherently
+     database behavior, not arithmetic. This endpoint had ZERO existing test coverage before
+     this entry too (confirmed by grep), so this isn't a new gap this fix introduced --
+     stated honestly rather than manufacturing a low-value test around string
+     `.strip().lower()`. **Raahi should spot-check live:** upload a lab sheet with a Project
+     Name that does NOT yet exist as a Project, confirm a new Project appears on the Projects
+     page immediately with the borehole already linked; then upload a second sheet re-using
+     the exact same Project Name (maybe with different capitalization/spacing) and confirm it
+     links to the SAME project rather than creating a duplicate.
+
+     **No calculation formula, no existing report/calculation logic, and no other file was
+     touched by this entry** -- scope was exactly the two gaps found in this pipeline
+     diagnosis. The Batch Analysis quick-report path (already fully automated) was read but
+     not modified.
 
      **Commit hash:** pending -- not yet pushed. Once Raahi completes the zip+Termux push
      workflow (see the section at the end of this file), record the resulting commit hash

@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 import io
 import hashlib
 from app.database import get_db
-from app.models import BoreholeProfile, SoilLayer
+from app.models import BoreholeProfile, SoilLayer, Project
 from app.schemas import BoreholeProfileOut, BoreholeProfileUpdate, SoilLayerUpdate, SoilLayerCreate
 from app.services.lab_data import build_template, parse_uploaded_workbook_auto, validate_layer_ranges, check_layer_continuity
 from app.services.soil_rock_interpretation import interpret_borehole
@@ -98,10 +98,72 @@ async def upload_lab_data(
     # lazy loads, response-building needs no extra DB round-trips at all.
     created_profiles_out = []
     extra_warnings = []
+    # Automation fix (3 Sep 2026, "lab sheet -> report" pipeline diagnosis):
+    # before this, a freshly-uploaded borehole's `project_name` was stored
+    # as free text only -- `project_id` (the STRUCTURED link every report/
+    # dashboard feature actually reads) was never set here, so every single
+    # upload required a separate manual trip to Projects -> open project ->
+    # "Link Borehole" before the full Project Report (app/routers/
+    # reports.py's /project/{id}/export) could see the new data at all.
+    # This was the single biggest manual step between "upload the filled
+    # sheet" and "the report reflects it" -- Batch Analysis's own quick
+    # per-borehole report (POST /api/reports/auto-generate) never needed a
+    # project link and already worked standalone; this fix brings the full
+    # Project Report's onboarding up to the same one-step experience.
+    #
+    # Resolution, per unique project_name in this one upload (usually just
+    # one, but a multi-borehole sheet can name several projects):
+    #   - blank/missing project_name -> leave project_id NULL, as before --
+    #     nothing to safely link to, still needs a manual choice.
+    #   - matches an EXISTING Project's name, case-insensitively and after
+    #     trimming whitespace (exact match only, never fuzzy -- a fuzzy
+    #     match risks silently filing real client data under the wrong
+    #     project, which is worse than asking once) -> link to it.
+    #   - no match -> create a new Project with this name (and
+    #     project_number as its project_code, if given) and link to it.
+    # Every outcome is reported back in `project_notes` (a separate field
+    # from `warnings` -- this is never a silent decision, but it's also not
+    # a PROBLEM the way a skipped row is, so it doesn't belong in the same
+    # amber "some rows had issues" bucket the frontend already shows for
+    # actual data-quality warnings; see LabReports.tsx for how the two are
+    # now shown distinctly). If it guessed wrong (e.g. a typo'd name that
+    # should have matched an existing project), it's visible immediately in
+    # this same list and fixable via Projects' existing unlink/relink
+    # tools, not hidden.
+    project_notes = []
+    resolved_project_ids: dict[str, str] = {}  # lowercased,trimmed project_name -> project_id, cached across this upload's boreholes
+    for bh_id, data in parsed["boreholes"].items():
+        raw_name = (data.get("project_name") or "").strip()
+        if not raw_name:
+            data["_resolved_project_id"] = None
+            project_notes.append(
+                f"{bh_id}: no project name found in the sheet -- this borehole was NOT linked to "
+                f"a project. Link it manually from the Projects page (or add a Project Name to "
+                f"the sheet and re-upload)."
+            )
+            continue
+        key = raw_name.lower()
+        if key in resolved_project_ids:
+            data["_resolved_project_id"] = resolved_project_ids[key]
+            continue
+        existing = db.query(Project).filter(Project.name.ilike(raw_name)).first()
+        if existing:
+            resolved_project_ids[key] = existing.id
+            data["_resolved_project_id"] = existing.id
+            project_notes.append(f"{bh_id}: linked to existing project \"{existing.name}\".")
+        else:
+            new_project = Project(name=raw_name, project_code=data.get("project_number"))
+            db.add(new_project)
+            db.flush()  # populates new_project.id before commit() can expire it
+            resolved_project_ids[key] = new_project.id
+            data["_resolved_project_id"] = new_project.id
+            project_notes.append(f"{bh_id}: created new project \"{raw_name}\" and linked this borehole to it.")
+
     for bh_id, data in parsed["boreholes"].items():
         profile = BoreholeProfile(
             borehole_id=bh_id,
             project_name=data.get("project_name"),
+            project_id=data.get("_resolved_project_id"),
             water_table_depth_m=data.get("water_table_depth_m"),
             easting=data.get("easting"),
             northing=data.get("northing"),
@@ -171,6 +233,7 @@ async def upload_lab_data(
             "id": profile_id,
             "borehole_id": bh_id,
             "project_name": data.get("project_name"),
+            "project_id": data.get("_resolved_project_id"),
             "water_table_depth_m": data.get("water_table_depth_m"),
             "easting": data.get("easting"),
             "northing": data.get("northing"),
@@ -195,6 +258,7 @@ async def upload_lab_data(
     return {
         "created": [BoreholeProfileOut.model_validate(p).model_dump() for p in created_profiles_out],
         "warnings": parsed["warnings"] + extra_warnings,
+        "project_notes": project_notes,
     }
 
 
