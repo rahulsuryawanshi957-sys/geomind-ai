@@ -110,7 +110,88 @@ def validate_layer_ranges(data: dict) -> list[str]:
     _check_range("specific_gravity", "Specific gravity", 1.5, 3.2)
     _check_range("friction_angle_deg", "Friction angle (deg)", 0, 55)
     _check_range("bulk_density_t_m3", "Bulk density (t/m3)", 1.0, 3.2)
+    # Added 4 Sep 2026 ("full trust in calculations" request) -- these four
+    # were the biggest gap in this function: cohesion, void ratio,
+    # compression index, and UCS are as consequential to a downstream
+    # bearing-capacity/settlement calculation as any field already checked
+    # above (arguably more so than, say, moisture content), but had no
+    # range check at all before this -- a transcription slip here (e.g. a
+    # cohesion of 250 instead of 2.5, a misplaced decimal) would previously
+    # sail through upload silently and only surface once a calculation
+    # produced a suspiciously wrong-looking result, if it was even noticed
+    # then. Ranges are the same deliberately-generous "sanity net, not an
+    # engineering judgment call" philosophy as every other check in this
+    # function, and match the same fields' ranges in
+    # app/services/calc_validation.py's EXACT_NAME_RANGES exactly, so a
+    # value that passes here can't then surprise-fail (or vice versa) once
+    # it reaches a calculator.
+    _check_range("cohesion_t_m2", "Cohesion (t/m2)", 0, 25)
+    _check_range("compression_index_cc", "Compression index Cc", 0, 3.0)
+    _check_range("initial_void_ratio_e0", "Initial void ratio e0", 0.2, 5.0)
+    _check_range("ucs_kg_cm2", "UCS (kg/cm2)", 0, 3000)
     return issues
+
+
+def validate_borehole_ranges(data: dict) -> list[str]:
+    """
+    Same "sanity net, not an engineering judgment call" philosophy as
+    validate_layer_ranges() above, but for the handful of fields that live
+    on the BOREHOLE itself rather than on any one layer -- currently just
+    water_table_depth_m. Added 4 Sep 2026 ("full trust in calculations"
+    request) -- this field previously had NO range check anywhere on the
+    upload path at all (validate_layer_ranges is called per-layer and never
+    sees it), despite water table depth directly affecting every buoyancy/
+    effective-stress correction across the whole calculation engine
+    (bearing capacity's Rw factor, liquefaction's effective stress, pile
+    capacity's submerged unit weight below the table). A wrong water table
+    depth silently skews results with no warning anywhere before this.
+    Same (0, 200) range already used for the same field name in
+    app/services/calc_validation.py's EXACT_NAME_RANGES, so this is
+    consistent with the calculation-time check for the same quantity.
+    """
+    issues: list[str] = []
+    v = data.get("water_table_depth_m")
+    if v is not None:
+        if not isinstance(v, (int, float)):
+            issues.append(f"Water table depth ({v!r}) is not a valid number -- could not check its range")
+        elif not (0 <= v <= 200):
+            issues.append(f"Water table depth ({v}m) is outside the expected 0-200m range")
+    return issues
+
+
+def check_clay_silt_missing_void_ratio(layer_data: dict) -> str | None:
+    """
+    Returns a warning string if `layer_data` is classified as clay/silt
+    (USCS group symbol starting with C or M) but has no initial_void_ratio_e0
+    recorded, else None. Added 4 Sep 2026 ("full trust in calculations" +
+    "report weird lab data" request) -- extracted as its own small, pure,
+    directly-testable function rather than left inline in
+    routers/lab_data.py's upload loop (see tests/
+    test_step18d_data_verification.py for why this mattered: the router
+    itself needs a real SQLAlchemy session to test end-to-end, but this
+    specific piece of logic doesn't).
+
+    This exact insight already existed as a frontend-only hover tooltip in
+    LabReports.tsx's table (amber text + a title attribute), which meant it
+    was only ever visible to someone who happened to open that specific
+    page and look closely at that specific column -- never surfaced in the
+    upload response itself, so it could be (and evidently was) missed
+    entirely. Not wrong on its own -- e0 is estimated from Gs/moisture/
+    density downstream (calculators.py's _resolve_field chain) when it's
+    missing -- but worth flagging: an estimate is a step further from a
+    real lab-measured value than a silently-skipped field would suggest.
+    Same classification check as the frontend's own (USCS clay/silt group
+    symbols start with C or M).
+    """
+    classification = (layer_data.get("classification") or "").strip().upper()
+    if classification[:1] in ("C", "M") and layer_data.get("initial_void_ratio_e0") is None:
+        return (
+            f"classified as \"{layer_data.get('classification')}\" (clay/silt) but has no initial "
+            f"void ratio (e0) recorded -- settlement calculations will estimate this from "
+            f"Gs/moisture/density if available, which is less reliable than a lab-measured value. "
+            f"Consider getting e0 tested for this layer if settlement is critical here."
+        )
+    return None
 
 
 def check_layer_continuity(layers: list[dict], tolerance_m: float = 0.05) -> list[str]:

@@ -7,7 +7,7 @@ import hashlib
 from app.database import get_db
 from app.models import BoreholeProfile, SoilLayer, Project
 from app.schemas import BoreholeProfileOut, BoreholeProfileUpdate, SoilLayerUpdate, SoilLayerCreate
-from app.services.lab_data import build_template, parse_uploaded_workbook_auto, validate_layer_ranges, check_layer_continuity
+from app.services.lab_data import build_template, parse_uploaded_workbook_auto, validate_layer_ranges, validate_borehole_ranges, check_clay_silt_missing_void_ratio, check_layer_continuity
 from app.services.soil_rock_interpretation import interpret_borehole
 from app.config import logger
 
@@ -177,6 +177,12 @@ async def upload_lab_data(
         db.flush()  # populates profile.id / profile.created_at (Python-side defaults) -- captured below before commit() can expire them
         profile_id, profile_created_at = profile.id, profile.created_at
 
+        # Added 4 Sep 2026 -- see validate_borehole_ranges' own docstring:
+        # water_table_depth_m previously had no range check anywhere on
+        # this path at all.
+        for issue in validate_borehole_ranges(data):
+            extra_warnings.append(f"{bh_id}: {issue} (saved anyway -- please verify against the source sheet).")
+
         # from_m/to_m are required (NOT NULL) columns -- any of the three
         # parser tiers (template / office-format / universal fuzzy-match) can
         # in principle mis-detect a sheet and hand back a layer missing one
@@ -213,6 +219,15 @@ async def upload_lab_data(
             range_issues = validate_layer_ranges(layer_data)
             if range_issues:
                 extra_warnings.append(f"{bh_id}: row {i + 1} -- " + "; ".join(range_issues) + " (saved anyway -- please verify against the source sheet).")
+
+            # Added 4 Sep 2026 ("full trust in calculations" + "report weird
+            # lab data" request) -- see check_clay_silt_missing_void_ratio's
+            # own docstring in app/services/lab_data.py for the full
+            # reasoning (this exact insight previously existed only as a
+            # frontend hover tooltip, never surfaced in the upload response).
+            e0_warning = check_clay_silt_missing_void_ratio(layer_data)
+            if e0_warning:
+                extra_warnings.append(f"{bh_id}: row {i + 1} -- {e0_warning}")
 
         # Step 5 (22 Aug 2026): flag undocumented gaps/overlaps between this
         # borehole's layers once all its rows are in -- e.g. one layer ends
@@ -330,6 +345,14 @@ def update_borehole(profile_id: str, payload: BoreholeProfileUpdate, db: Session
     updates = payload.model_dump(exclude_unset=True)
     if updates.get("borehole_id") is not None and not str(updates["borehole_id"]).strip():
         raise HTTPException(400, "Borehole ID cannot be blank.")
+    # Added 4 Sep 2026 -- same "manual edit gets a hard error, bulk upload
+    # gets a warning" convention Step 5 already established for layers
+    # (see validate_layer_ranges' own docstring): a manual edit is one
+    # deliberate change with no "rest of the file" to still save, so it's
+    # caught before it's saved rather than saved-with-a-warning.
+    range_issues = validate_borehole_ranges(updates)
+    if range_issues:
+        raise HTTPException(400, "; ".join(range_issues))
     for field, value in updates.items():
         setattr(profile, field, value)
     db.commit()

@@ -569,6 +569,23 @@ foundation combinations, in ~1 hour instead of a full day. Phases:
     Raahi whether entry #124's changes have been pushed, and whether the live-verification
     steps listed there (re-uploading a sheet with a matching vs. new project name) have been
     done.
+16. **✅ DONE (code-side) — "Full trust in calculations" data-verification extension, 4 Sep
+    2026.** See entry #125 for the full writeup: found and fixed a real dead-code bug (SPT
+    N-value's calculation-time range check had the wrong field name since Step 9 and had
+    NEVER actually fired on any calculator), extended both `validate_layer_ranges` (upload
+    time) and `check_common_input_ranges` (calculation time) to cover cohesion, bulk density,
+    specific gravity, compression index, void ratio, and UCS -- previously completely
+    unchecked despite being among the most consequential inputs to bearing-capacity/
+    settlement accuracy -- added a new water-table-depth range check that didn't exist
+    anywhere before, and surfaced an existing frontend-only visual hint (clay/silt layer
+    missing void ratio) as a real upload-time warning. **220 backend tests pass. Not yet
+    pushed** -- if picking this up fresh, ask Raahi whether entry #125's changes have been
+    pushed and whether its live-verification steps have been done. This was raised as part of
+    a broader "make RaahiGeo market-ready to sell to other firms" conversation -- Raahi chose
+    to prioritize hardening the single-user version first before any multi-tenant work; the
+    multi-tenant/multi-org rearchitecture itself (separate organizations, per-company data
+    isolation, billing, legal docs) was discussed but explicitly deferred, not started, and
+    is NOT reflected anywhere in this codebase yet.
 
 If you're picking this up fresh: **ask Raahi which phase they're on** before assuming:
 they may have skipped ahead or asked for something adjacent (this has happened before —
@@ -7234,6 +7251,143 @@ scoped).
      touched by this entry** -- scope was exactly the two gaps found in this pipeline
      diagnosis. The Batch Analysis quick-report path (already fully automated) was read but
      not modified.
+
+     **Commit hash:** pending -- not yet pushed. Once Raahi completes the zip+Termux push
+     workflow (see the section at the end of this file), record the resulting commit hash
+     here.
+
+125. **"Full trust in calculations" -- extended data-range verification + one real bug fix,
+     4 Sep 2026, commit pending (zip + Termux push workflow, not yet pushed as of this
+     writing).**
+
+     Raahi asked, in her own words: she wants full confidence that uploading a lab sheet
+     verifies the data is in a plausible range, that calculations are equally trustworthy,
+     and that unusual-looking lab data gets reported too. Read every existing range-check
+     function end-to-end (`validate_layer_ranges`/`check_layer_continuity` in
+     `app/services/lab_data.py`, `check_common_input_ranges` in
+     `app/services/calc_validation.py`) against every actual field name used across every
+     calculator schema in `app/schemas.py`, rather than assuming existing coverage was
+     complete.
+
+     **Real bug found: `calc_validation.py`'s SPT N-value check has NEVER actually fired, on
+     any calculator, since Step 9 first added it.** Its `EXACT_NAME_RANGES` entry was keyed
+     `"n_field"` -- which is not, and never has been, a real input field name anywhere in this
+     app. It's a coincidental name match with an unrelated internal Python parameter inside
+     `app/services/calculators.py`'s `spt_correction(n_field: int, ...)` function, which never
+     passes through this dict-based checker at all. The real field name used everywhere
+     N-value is an input is `"n_value"` (confirmed against `SoilLayer`'s own model field and
+     every calculator schema's `overrides` dict). This looked like protection that silently
+     wasn't there -- an implausible N-value of, say, 900 would produce zero warnings on any
+     calculator, calculator router, or the AI Advisor, despite Step 9's and B2's own belief
+     that N-value was covered. **Fixed:** renamed to `"n_value"`, range widened from (0, 100)
+     to (0, 500) to match `validate_layer_ranges`' own already-generous N-value range, so the
+     two independent N-value checks in this app (upload-time and calculation-time) now agree.
+
+     **Coverage gap found: cohesion, bulk density, specific gravity, compression index, void
+     ratio, and UCS -- arguably the parameters most consequential to bearing-capacity/
+     settlement accuracy of all -- had ZERO range checking anywhere, at either upload time or
+     calculation time**, because none of their field names end in one of
+     `calc_validation.py`'s generic suffixes (`_deg`, `_pct`, `fos`) and
+     `validate_layer_ranges` had simply never been extended to include them since Step 5. A
+     transcription slip (e.g. a cohesion of 250 instead of 2.5, a misplaced decimal in a void
+     ratio) would previously sail through both the upload response and every calculator with
+     no warning at all -- only surfacing once a calculation produced a suspiciously wrong
+     result, if it was even noticed then.
+
+     **Fix, both files, same deliberately-generous "sanity net, not an engineering judgment
+     call" philosophy already established by Step 5/Step 9:**
+     - `app/services/lab_data.py`'s `validate_layer_ranges()` -- added `cohesion_t_m2` (0-25
+       t/m2), `compression_index_cc` (0-3.0), `initial_void_ratio_e0` (0.2-5.0), `ucs_kg_cm2`
+       (0-3000 kg/cm2). Same non-numeric-placeholder safety (`'-'`, `'#VALUE!'`) as every
+       pre-existing check in this function, confirmed by a dedicated test.
+     - `app/services/calc_validation.py`'s `EXACT_NAME_RANGES` -- added the SAME six fields
+       (plus `gamma_avg_above_t_m3`/`gamma_t_m3`, the same physical quantity as
+       `bulk_density_t_m3` under different names used by other calculators, and `ucs_t_m2`,
+       the same UCS quantity as `ucs_kg_cm2` but in different units -- range set to exactly
+       10x `ucs_kg_cm2`'s, the real unit-conversion factor, confirmed by a dedicated test).
+       `bulk_density_t_m3` and `specific_gravity`'s ranges are IDENTICAL to
+       `validate_layer_ranges`' own numbers for the same fields, verified by a dedicated test
+       that runs the same input dict through both functions and confirms they agree.
+     - **Deliberately NOT added:** `elastic_modulus_t_m2`, `pile_material_modulus_t_m2`,
+       `limit_pressure_t_m2`, `plate_load_field_value_t_m2`, `required_sbc_t_m2` -- each
+       legitimately spans multiple orders of magnitude depending on material (soft clay vs.
+       dense rock) or is an arbitrary design target, so any single range wide enough to never
+       false-flag a real value would be too wide to ever catch a real mistake either --
+       exactly the "false, misleading warning" `calc_validation.py`'s own docstring already
+       says to avoid. A dedicated test confirms these stay silently un-checked (an absurd
+       negative value produces no warning) rather than checked badly.
+
+     **New gap found and fixed: `water_table_depth_m` had NO range check anywhere on the
+     upload path at all** (`validate_layer_ranges` is called per-layer and never sees a
+     borehole-level field). Directly affects every buoyancy/effective-stress correction
+     across the whole calculation engine (bearing capacity's Rw factor, liquefaction's
+     effective stress, pile capacity's submerged unit weight below the table) -- a wrong
+     value silently skewed results with no warning anywhere before this. **Fix:** new
+     function `validate_borehole_ranges()` in `app/services/lab_data.py` (0-200m, matching
+     `calc_validation.py`'s own existing range for the same field name), wired into both the
+     bulk upload path (warning, not blocking -- same convention as every other upload-time
+     check) and the manual `PATCH /api/lab-data/{profile_id}` borehole-edit endpoint (hard
+     400 error instead, matching Step 5's own established "manual edit = hard error, bulk
+     upload = warning" convention already used for manual layer add/edit).
+
+     **"Report weird lab data" request, addressed: a real insight that existed ONLY as a
+     frontend hover tooltip is now a real upload-time warning.** `LabReports.tsx`'s own table
+     already highlighted a clay/silt layer (USCS group symbol starting with C or M) with no
+     recorded initial void ratio in amber, with a title-attribute tooltip explaining
+     settlement calculations would estimate it from Gs/moisture/density instead of using a
+     real lab value -- but this was ONLY ever visible to someone who happened to open that
+     specific page and notice that specific cell's color, never surfaced in the upload
+     response itself. **Fix:** extracted the exact same check into a new, small, pure,
+     directly-testable function `check_clay_silt_missing_void_ratio()` in
+     `app/services/lab_data.py`, wired into the upload loop in
+     `app/routers/lab_data.py` so it now appears as a real warning in the immediate upload
+     response, matching the frontend's own classification-matching logic exactly (verified by
+     a dedicated case-sensitivity test).
+
+     **New test file `tests/test_step18d_data_verification.py`** -- 23 assertions. Stubs
+     `app.config` the same way `tests/test_report_generator.py` already does (that file's own
+     docstring documents the pattern -- `app/services/lab_data.py` needs `app.config` at
+     import time for a logger, which itself needs `pydantic_settings`, not installed in this
+     sandbox), so `validate_layer_ranges`/`validate_borehole_ranges`/
+     `check_clay_silt_missing_void_ratio` could be imported and tested directly rather than
+     only reasoned about. `calc_validation.py` needed no stubbing at all (zero imports of its
+     own). Covers: each of the 4 newly-added layer-range fields flagged when out of range and
+     silent when plausible, non-numeric-placeholder safety extending to all 4 new fields, the
+     water-table-depth check's full range/missing/non-numeric behavior, the N-value bug fix
+     itself (a test that would have FAILED before the fix -- proof the bug was real, not just
+     asserted), cross-function agreement between `validate_layer_ranges` and
+     `check_common_input_ranges` for the same physical quantities, the UCS unit-conversion
+     consistency, the deliberately-unchecked wide-range fields staying silent, and the
+     clay/silt void-ratio check's classification-matching (including case-insensitivity and
+     blank/missing classification not false-flagging). **All 23 pass.**
+
+     **Full regression re-run after all of the above, zero unrelated failures:** every
+     existing backend test file re-run fresh this session -- **220 backend assertions across
+     14 files, 0 failures** (the prior 197 + this entry's new 23). Full backend tree
+     re-confirmed clean via `python3 -m py_compile`. No frontend file needed to change --
+     `LabReports.tsx`'s warnings display already renders any string in the upload response's
+     `warnings` array generically (`{warnings.map((w, i) => <li key={i}>{w}</li>)}`), so
+     every new warning message added in this entry appears there automatically, confirmed by
+     reading rather than assumed.
+
+     **Honestly could NOT be tested in this sandbox:** the full upload/PATCH HTTP request/
+     response cycle end-to-end (needs a real SQLAlchemy session, same standing limitation as
+     every DB-touching path in this project) -- what WAS directly tested is every actual
+     range-check/warning-generating function this entry added or changed, with no caveat,
+     via the stubbing approach above. The router-level wiring (where each function is called
+     from, and with what data) is a small, straightforward amount of code per call site,
+     confirmed correct by reading. **Raahi should spot-check live:** upload a sheet with a
+     deliberately wrong cohesion value (e.g. 250 instead of 2.5) and confirm a warning now
+     appears that didn't before; try editing a borehole's water table depth to something
+     absurd (e.g. -5) via the borehole edit UI and confirm it's now rejected with a clear
+     error instead of silently saving.
+
+     **No calculation formula was changed anywhere in this entry** -- every fix here adds or
+     corrects a WARNING around an existing calculation, never touches what a calculator
+     actually computes. This directly extends B2's own principle (QA/QC coverage should be
+     complete and consistent across the whole app, never partial-by-accident) to the two
+     places it was still incomplete: the specific field names checked, and the very fact that
+     the N-value check was silently dead.
 
      **Commit hash:** pending -- not yet pushed. Once Raahi completes the zip+Termux push
      workflow (see the section at the end of this file), record the resulting commit hash
