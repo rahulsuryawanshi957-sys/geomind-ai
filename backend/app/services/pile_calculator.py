@@ -41,7 +41,7 @@ NOT YET COVERED (documented, not silently skipped -- see PROJECT_STATUS.md):
 import math
 
 from app.services.calculators import (
-    _founding_layer, _resolve_field, _cumulative_overburden_stress, _fox_depth_correction_factor,
+    _founding_layer, _resolve_field, resolve_layer_field, _cumulative_overburden_stress, _fox_depth_correction_factor,
 )
 
 
@@ -135,10 +135,24 @@ def parse_pile_command(text: str) -> dict:
 
 
 def _resolve(layers, founding, field, overrides):
-    if overrides.get(field) is not None:
-        return overrides[field], "manual override"
-    val, note = _resolve_field(layers, founding, field)
-    return val, note
+    # Steps C+D (6 Sep 2026, "everything editable" continuation of Steps
+    # A+B): now delegates to the shared resolve_layer_field() (see that
+    # function's own docstring in calculators.py) instead of only ever
+    # checking a single flat, borehole-wide override -- this is the exact
+    # same class of gap Batch Analysis's own `field()` closure and
+    # settlement engine had before Steps A+B fixed them: a pile's shaft
+    # genuinely spans multiple real soil layers (this function is called
+    # once per shaft SEGMENT, each with its own `founding` layer -- see
+    # the segment loop in run_pile_capacity/_block_failure_capacity
+    # below), so a flat override previously forced the SAME value onto
+    # every segment regardless of which layer it actually passed through.
+    # No test in this project asserts an exact source-note string from
+    # this function (confirmed by grep), so resolve_layer_field's own
+    # richer notes ("manual override (this layer)" / "manual override
+    # (all layers)" / a real layer-range descriptor) are used directly,
+    # unlike Batch's field() closure which needed a backward-compat
+    # translation shim for its own already-tested exact strings.
+    return resolve_layer_field(layers, founding, field, overrides)
 
 
 def _segment_boundaries(toe_depth, water_table_depth_m, critical_depth, scour_depth_m, layers):
@@ -729,15 +743,14 @@ def _group_settlement_layerwise(
         dp = Iz * q_net_t_m2
 
         if is_cohesive:
-            e0 = overrides.get("initial_void_ratio_e0")
-            if e0 is None:
-                e0, _ = _resolve_field(layers, l, "initial_void_ratio_e0")
+            # Steps C+D (6 Sep 2026): now per-layer-override-aware via
+            # resolve_layer_field(), same fix as Batch's own settlement
+            # engine in Steps A+B -- see run_settlement_multilayer's own
+            # comment in calculators.py for the full reasoning.
+            e0, _ = resolve_layer_field(layers, l, "initial_void_ratio_e0", overrides)
             if e0 is None:
                 raise ValueError(f"Layer {l.from_m}-{l.to_m}m: no initial_void_ratio_e0 anywhere in this borehole to fall back on.")
-            cc = overrides.get("compression_index_cc")
-            cc_source = "manual override" if cc is not None else None
-            if cc is None:
-                cc, cc_source = _resolve_field(layers, l, "compression_index_cc")
+            cc, cc_source = resolve_layer_field(layers, l, "compression_index_cc", overrides)
             if cc is None:
                 cc = 0.3 * (e0 - 0.27)
                 cc_source = f"estimated from void ratio (Cc=0.3\u00b7(e0-0.27), e0={e0:.3f})"
@@ -746,10 +759,7 @@ def _group_settlement_layerwise(
             working = f"Sc = (H/(1+e0))\u00b7Cc\u00b7log10((P0+\u0394\u03c3)/P0)\u00b71000 = ({H:.2f}/(1+{e0:.3f}))\u00b7{cc:.4f}\u00b7log10(({P0:.2f}+{dp:.3f})/{P0:.2f})\u00b71000 = {raw_mm:.2f} mm"
             detail = {"soil_type": "Cohesive (incl. Silt)", "cc": round(cc, 4), "cc_source": cc_source, "e0": round(e0, 3)}
         else:
-            n_val = overrides.get("n_value")
-            n_source = "manual override" if n_val is not None else None
-            if n_val is None:
-                n_val, n_source = _resolve_field(layers, l, "n_value")
+            n_val, n_source = resolve_layer_field(layers, l, "n_value", overrides)
             if n_val is None:
                 raise ValueError(f"Layer {l.from_m}-{l.to_m}m: no n_value anywhere in this borehole to fall back on (needed for the granular settlement chart).")
             if n_val <= 3:

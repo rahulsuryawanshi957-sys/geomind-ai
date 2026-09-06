@@ -287,7 +287,15 @@ class PileCapacityRequest(BaseModel):
     by batch/liquefaction (no separate Excel import). `overrides` is a flat
     dict of SoilLayer field names (e.g. {"cohesion_t_m2": 3.5}) applied
     borehole-wide wherever a layer is missing that field, same convention as
-    BatchRunRequest.
+    BatchRunRequest -- OR, since Step C (6 Sep 2026, "everything editable"
+    request), nested one level under a specific layer's own `id` for a
+    per-layer-only pin ({"<layer_id>": {"cohesion_t_m2": 3.5}}). This
+    matters more here than almost anywhere else in this app: a pile's shaft
+    genuinely spans multiple real soil layers (skin friction is computed
+    per shaft SEGMENT, each against its own founding layer -- see
+    run_pile_capacity's own segment loop in pile_calculator.py), so a flat
+    override previously forced the SAME value onto every segment regardless
+    of which layer it actually passed through.
     """
     borehole_id: str
     diameter_m: float
@@ -310,6 +318,11 @@ class PileGroupRequest(BaseModel):
     method), and equivalent-raft settlement. Builds on the single-pile engine
     (run_pile_capacity) -- reads the same BoreholeProfile. See
     pile_calculator.py's "PILE GROUP ANALYSIS" section docstring for exact scope.
+    `overrides` supports the same flat-or-per-layer form as PileCapacityRequest
+    above (Step C, 6 Sep 2026) -- the layer-wise settlement path in particular
+    (run_settlement=True) walks every real sub-layer within the influence zone
+    individually, so a per-layer e0/Cc/N-value correction targets just one
+    sub-layer's own contribution rather than every one of them at once.
     """
     borehole_id: str
     diameter_m: float
@@ -346,6 +359,13 @@ class LateralCapacityRequest(BaseModel):
     overridden. `soil_type`/`consolidation_type` can be forced via overrides
     ("soil_type": "cohesive"|"cohesionless", "consolidation_type": "OCS"|"NCS")
     or left blank for auto-detection from the layer's own classification.
+    Unlike Pile Capacity/Pile Group, this method (per IS:2911's own
+    equivalent-cantilever approach) only ever resolves ONE founding layer,
+    not a multi-layer shaft walk -- so the per-layer override form added in
+    Step D (6 Sep 2026) mainly matters for precisely targeting that one
+    founding layer rather than every layer on the borehole, still a real
+    improvement over the old flat-only form for a borehole with several
+    layers.
     """
     borehole_id: str
     width_m: float

@@ -60,6 +60,16 @@ export default function PileCapacity() {
   const [densityOverride, setDensityOverride] = useState('')
   const [cohesionOverride, setCohesionOverride] = useState('')
   const [phiOverride, setPhiOverride] = useState('')
+  const [nValueOverride, setNValueOverride] = useState('')
+  // Step C (6 Sep 2026, "everything editable" continuation of Steps A+B):
+  // same per-layer override pattern as BatchAnalysis.tsx's own -- layer.id
+  // -> {field_key: string_value}. Only the 4 fields run_pile_capacity's
+  // skin-friction segment loop actually resolves per layer (cohesion,
+  // phi, density, N-value for IRC:78's alpha correlation) -- unlike Batch,
+  // this calculator has no settlement path of its own, so Cc/e0/specific
+  // gravity/moisture never apply here at all.
+  const [layerFieldOverrides, setLayerFieldOverrides] = useState<Record<string, Record<string, string>>>({})
+  const [expandedLayerId, setExpandedLayerId] = useState<string | null>(null)
   const [fos, setFos] = useState('2.5')
   const [command, setCommand] = useState('')
   const [parsing, setParsing] = useState(false)
@@ -70,6 +80,8 @@ export default function PileCapacity() {
   useEffect(() => {
     api.listBoreholes().then(setBoreholes).catch(() => {})
   }, [])
+
+  const selectedBorehole = boreholes.find((b) => b.id === selectedBoreholeId)
 
   async function runCommand() {
     if (!command.trim()) return
@@ -95,10 +107,21 @@ export default function PileCapacity() {
 
     setLoading(true)
     try {
-      const overrides: Record<string, number> = {}
+      const overrides: Record<string, any> = {}
       if (densityOverride) overrides.bulk_density_t_m3 = parseFloat(densityOverride)
       if (cohesionOverride) overrides.cohesion_t_m2 = parseFloat(cohesionOverride)
       if (phiOverride) overrides.friction_angle_deg = parseFloat(phiOverride)
+      if (nValueOverride) overrides.n_value = parseFloat(nValueOverride)
+      // Step C: merge per-layer overrides in, same convention as
+      // BatchAnalysis.tsx's buildOverridesPayload() -- layer ids are UUIDs,
+      // can never collide with a real field-name key above.
+      for (const [layerId, fields] of Object.entries(layerFieldOverrides)) {
+        const parsed: Record<string, number> = {}
+        for (const [key, v] of Object.entries(fields)) {
+          if (v !== '' && v != null && !isNaN(parseFloat(v))) parsed[key] = parseFloat(v)
+        }
+        if (Object.keys(parsed).length) overrides[layerId] = parsed
+      }
 
       const r = await api.runPileCapacity({
         borehole_id: selectedBoreholeId,
@@ -224,7 +247,76 @@ export default function PileCapacity() {
               <input className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-100"
                 value={phiOverride} onChange={(e) => setPhiOverride(e.target.value)} />
             </div>
+            <div>
+              <label className="text-xs text-slate-400 mb-1 block">SPT N-value (for IRC:78 alpha)</label>
+              <input className="w-full bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-100"
+                value={nValueOverride} onChange={(e) => setNValueOverride(e.target.value)} />
+            </div>
           </div>
+
+          {/* Step C (6 Sep 2026): per-layer correction, same UI pattern as
+              BatchAnalysis.tsx's own -- matters more here than almost
+              anywhere else, since a pile's skin friction is computed per
+              shaft SEGMENT against each segment's own founding layer, not
+              one single layer the way shallow-foundation SBC is. */}
+          {selectedBorehole && selectedBorehole.layers?.length > 0 && (
+            <div className="mt-3 pt-3 border-t border-slate-800 space-y-1.5 max-h-56 overflow-y-auto">
+              <p className="text-[11px] text-slate-500 mb-1">
+                Or correct one specific layer's own values (wins over the borehole-wide overrides above, for that layer only):
+              </p>
+              {selectedBorehole.layers.map((l: any) => {
+                const isExpanded = expandedLayerId === l.id
+                const fieldsForThisLayer = layerFieldOverrides[l.id] || {}
+                const activeCountThisLayer = Object.values(fieldsForThisLayer).filter((v) => v !== '' && v != null).length
+                return (
+                  <div key={l.id} className="text-xs text-slate-400">
+                    <button
+                      onClick={() => setExpandedLayerId(isExpanded ? null : l.id)}
+                      className="w-full flex items-center justify-between gap-2 hover:text-slate-200"
+                    >
+                      <span className="flex-1 min-w-0 truncate text-left">
+                        {l.from_m}–{l.to_m}m {l.classification ? `(${l.classification})` : ''}
+                        {activeCountThisLayer > 0 && <span className="text-violet-400 ml-1">· {activeCountThisLayer} edited</span>}
+                      </span>
+                      <span className={activeCountThisLayer > 0 ? 'text-violet-400' : 'text-slate-500'}>{isExpanded ? '−' : '+'}</span>
+                    </button>
+                    {isExpanded && (
+                      <div className="mt-1.5 mb-2 p-2 rounded-lg bg-slate-950/60 grid grid-cols-4 gap-1.5">
+                        {[
+                          { key: 'cohesion_t_m2', label: 'c (t/m²)' },
+                          { key: 'friction_angle_deg', label: 'φ (°)' },
+                          { key: 'bulk_density_t_m3', label: 'γ (t/m³)' },
+                          { key: 'n_value', label: 'N' },
+                        ].map((f) => (
+                          <label key={f.key} className="block">
+                            <span className="text-[9px] text-slate-500 block truncate" title={f.label}>{f.label}</span>
+                            <input
+                              type="number" step="any"
+                              className="w-full bg-slate-900 border border-slate-800 rounded px-1.5 py-0.5 text-[11px] text-slate-100"
+                              placeholder={l[f.key] != null ? String(l[f.key]) : '—'}
+                              value={fieldsForThisLayer[f.key] ?? ''}
+                              onChange={(e) => setLayerFieldOverrides((prev) => ({
+                                ...prev,
+                                [l.id]: { ...prev[l.id], [f.key]: e.target.value },
+                              }))}
+                            />
+                          </label>
+                        ))}
+                        {activeCountThisLayer > 0 && (
+                          <button
+                            onClick={() => setLayerFieldOverrides((prev) => { const next = { ...prev }; delete next[l.id]; return next })}
+                            className="col-span-4 text-[10px] text-violet-400 hover:text-violet-300 text-left pt-0.5"
+                          >
+                            Clear this layer's {activeCountThisLayer} edit{activeCountThisLayer !== 1 ? 's' : ''}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
         </div>
 
         <div>

@@ -586,18 +586,21 @@ foundation combinations, in ~1 hour instead of a full day. Phases:
     multi-tenant/multi-org rearchitecture itself (separate organizations, per-company data
     isolation, billing, legal docs) was discussed but explicitly deferred, not started, and
     is NOT reflected anywhere in this codebase yet.
-17. **🔶 IN PROGRESS — "Everything editable": per-layer manual overrides, started 4 Sep
+17. **✅ DONE (code-side) — "Everything editable": per-layer manual overrides, 4-6 Sep
     2026.** See entry #126 for Steps A (shared `resolve_layer_field()` helper, extracted from
     Liquefaction's own already-correct pattern) + B (wired into Batch Analysis, both SBC and
-    the true multi-layer settlement engine) -- **DONE, 232 backend tests pass, not yet
-    pushed**. Steps C (Pile Capacity + Pile Group) and D (Lateral Capacity) remain **OPEN**
-    -- these calculators still only support a flat/global override, not a per-layer one, per
-    entry #126's own "remaining scope" note. Rock Bearing Capacity, Rock Socket Pile, and
-    Retaining Wall do NOT need this extension (confirmed not borehole/layer-based -- already
-    fully manual/editable by design). **If picking this up fresh: ask Raahi whether entry
-    #126 has been pushed and live-verified, and whether Steps C/D are still wanted next** --
-    this whole effort started from Raahi's own words wanting full confidence that nothing in
-    a calculation is a black box she can't manually correct.
+    the true multi-layer settlement engine), and entry #127 for Steps C (Pile Capacity + Pile
+    Group) + D (Lateral Capacity). All four steps **DONE, 237 backend tests pass, not yet
+    pushed**. Every borehole/layer-based calculator in this app now shares the identical
+    per-layer-override rule; Rock Bearing Capacity, Rock Socket Pile, and Retaining Wall
+    confirmed not to need it (not borehole/layer-based -- already fully manual by design).
+    **If picking this up fresh: ask Raahi whether entries #126-127 have been pushed and
+    live-verified** (each entry has its own specific live spot-check listed) -- this whole
+    effort started from Raahi's own words wanting full confidence that nothing in a
+    calculation is a black box she can't manually correct. **If a NEW borehole/layer-based
+    calculator is ever added to this app, wire it to `resolve_layer_field()` from the start**
+    (see entry #127's own closing note) rather than growing another one-off copy of this
+    rule -- that's exactly the drift this whole effort found and fixed.
 
 If you're picking this up fresh: **ask Raahi which phase they're on** before assuming:
 they may have skipped ahead or asked for something adjacent (this has happened before —
@@ -7542,6 +7545,115 @@ scoped).
      even more there than in Batch. Rock Bearing Capacity, Rock Socket Pile, and Retaining
      Wall were confirmed NOT to need this extension at all -- they're not borehole/layer-based
      calculators; every input is already a direct, always-editable manual field.
+
+     **Commit hash:** pending -- not yet pushed. Once Raahi completes the zip+Termux push
+     workflow (see the section at the end of this file), record the resulting commit hash
+     here.
+
+127. **"Everything editable" -- per-layer manual overrides, Steps C+D, 6 Sep 2026, commit
+     pending (zip + Termux push workflow, not yet pushed as of this writing).**
+
+     Third and fourth steps of the per-layer-override effort started in entry #126 (Steps
+     A+B, Batch Analysis) -- Raahi asked for Steps C (Pile Capacity + Pile Group) and D
+     (Lateral Capacity) together in this entry. Same shared `resolve_layer_field()` from
+     Step A, same "flat/global override still works exactly as before, per-layer is a new
+     additional option" backward-compatibility discipline.
+
+     **Step C -- Pile Capacity (`run_pile_capacity` in `app/services/pile_calculator.py`):**
+     - `_resolve(layers, founding, field, overrides)` -- the helper called by the skin-friction
+       segment loop AND `_block_failure_capacity` (pile group's block-failure path) -- now
+       delegates to `resolve_layer_field()` instead of its own flat-only check. **This is
+       arguably the single most consequential fix in the whole per-layer-override effort**: a
+       pile's shaft genuinely spans multiple real soil layers by definition, and skin friction
+       is computed per shaft SEGMENT against each segment's own founding layer (see the
+       segment loop's own `for top, bottom in zip(boundaries[:-1], boundaries[1:])`) -- the
+       old flat-only override forced the SAME cohesion/phi/density/N-value onto EVERY segment
+       regardless of which real layer it actually passed through, which is wrong the moment a
+       pile crosses more than one distinct stratum (the overwhelmingly common case for any
+       pile longer than a few metres). No test in this project asserted an exact source-note
+       string from this function (confirmed by grep), so `resolve_layer_field`'s own richer
+       notes are used directly here -- no backward-compat translation shim was needed, unlike
+       Batch's own `field()` closure in Step B.
+     - `_group_settlement_layerwise` (Pile Group's own true multi-layer settlement, parallel
+       to `run_settlement_multilayer` but for a fixed applied pressure rather than solving for
+       one) -- e0, Cc, and N-value per cohesive/granular sub-layer now go through
+       `resolve_layer_field()`, same fix as Step B's settlement engine.
+     - `schemas.py`'s `PileCapacityRequest`/`PileGroupRequest` docstrings updated to document
+       the new per-layer form.
+
+     **Step D -- Lateral Capacity (`app/routers/calculators.py`'s `/lateral` endpoint):**
+     - The router's own cohesion/N-value resolution (previously `overrides.get("cohesion_t_m2")`
+       then a flat-only `_resolve_field` fallback) now goes through `resolve_layer_field()`
+       too, for consistency with every other calculator. **Scoped honestly, not
+       over-engineered:** `run_lateral_capacity()` itself (in `pile_calculator.py`) takes
+       already-resolved scalar `cohesion_t_m2`/`n_value` parameters, not a `layers` list at
+       all -- per IS:2911's own equivalent-cantilever method, this calculator only ever
+       consults ONE founding layer at the pile's embedment depth, never a multi-layer shaft
+       walk the way Pile Capacity's skin friction does. A per-layer override here mainly
+       matters for precisely targeting that one founding layer rather than every layer on the
+       borehole -- a real but smaller improvement than Steps A-C, and `LateralCapacity.tsx`'s
+       frontend was deliberately left unchanged (no per-layer table added) since a flat
+       override already effectively targets "the one layer this calculator ever looks at" --
+       adding a full per-layer table here would have added UI complexity with no real benefit
+       for a single-layer-only calculator.
+
+     **Frontend, `PileCapacity.tsx` and `PileGroup.tsx`:** both gained a new per-layer
+     override section (same expandable-row UI pattern `BatchAnalysis.tsx` introduced in Step
+     B), placed directly below each page's existing flat/borehole-wide override panel.
+     `PileCapacity.tsx`'s per-layer grid covers the 4 fields its skin-friction segment loop
+     actually resolves (cohesion, phi, density, N-value -- this calculator has no settlement
+     path of its own, so Cc/e0 never apply here). `PileGroup.tsx`'s covers all 6 (the same 4
+     plus Cc/e0, since `run_settlement=True` uses its own layer-wise settlement path). Both
+     pages gained a new `selectedBorehole` derived value (`boreholes.find(...)`, needed to
+     read `.layers` for the new table -- neither page had this before, since neither
+     previously needed to inspect individual layers).
+
+     **New test file `tests/test_step18f_pile_lateral_overrides.py`** -- 5 assertions:
+     Pile Capacity's per-layer cohesion override changing only the segment(s) actually within
+     that layer while a different layer's segments stay completely unaffected (confirmed via
+     each segment's own `cohesion_t_m2` value in `layer_report`, not just the aggregate
+     result); the same flat-override-still-works-everywhere backward-compat guard; Pile
+     Group's layer-wise settlement per-layer e0 override changing only the targeted
+     sub-layer's own `e0` value in its `layer_report` entry, the other sub-layer's own
+     original value untouched; the same flat-override guard for settlement; and a targeted
+     confirmation that `resolve_layer_field()` correctly returns `None` (never inventing a
+     default) for a field genuinely absent everywhere -- the one behavior the Lateral
+     Capacity router refactor was most at risk of accidentally changing (a cohesionless sand
+     layer's `cohesion_t_m2`, which the router's own pre-existing `if soil_type == "cohesive"`
+     guard, unchanged by this entry, is the only thing that should ever gate). **All 5 pass**,
+     and the entire prior 232-assertion suite was re-run fresh alongside them with zero
+     unrelated failures -- **237 backend assertions across 16 files total, 0 failures.**
+
+     Frontend syntax-checked across the full `src/` tree, zero new `TS1xxx`-class errors
+     introduced by either touched file.
+
+     **Honestly could NOT be tested in this sandbox:** the full `/api/calculators/pile`,
+     `/api/calculators/pile-group`, and `/api/calculators/lateral` HTTP request/response
+     cycles end-to-end (need a real SQLAlchemy session, same standing limitation as every
+     DB-touching path in this project) -- Lateral Capacity's router-level refactor
+     specifically could ONLY be confirmed by re-testing `resolve_layer_field()` itself
+     directly (already exhaustively covered in `test_step18e_layer_overrides.py`) plus the
+     one targeted None-return check above, since the router code itself needs a DB. What WAS
+     directly tested end-to-end (not just reasoned about) is every actual calculation
+     function Step C touched (`run_pile_capacity`, `_group_settlement_layerwise`), with real
+     per-layer override scenarios. **Raahi should spot-check live:** in Pile Capacity, pick a
+     borehole with layers spanning the pile's length, expand one layer's per-layer edit
+     panel, change its cohesion to an obviously different test value, run it, and confirm the
+     `layer_report`'s segments within that layer show the new value while segments in other
+     layers don't; same check for Pile Group with `run_settlement=True` and an e0 override.
+
+     **No existing calculation formula was changed anywhere in this entry** -- every
+     modification extends WHICH value gets fed into an unchanged formula, exactly like Step B.
+
+     **Per-layer-override effort now complete across every calculator that genuinely needed
+     it.** Rock Bearing Capacity, Rock Socket Pile, and Retaining Wall were already confirmed
+     (entry #126) not to need this at all. Every remaining borehole/layer-based calculator in
+     this app (Batch Analysis's SBC + settlement, Pile Capacity, Pile Group, Lateral
+     Capacity, Liquefaction) now shares the identical `resolve_layer_field()` resolution
+     rule. If a NEW borehole/layer-based calculator is ever added to this app, it should use
+     this same shared function from the start rather than growing its own copy of the rule --
+     that drift (several near-identical, silently-diverging copies of the same override
+     logic) is exactly what this multi-entry effort found and fixed.
 
      **Commit hash:** pending -- not yet pushed. Once Raahi completes the zip+Termux push
      workflow (see the section at the end of this file), record the resulting commit hash

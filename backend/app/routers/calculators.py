@@ -11,7 +11,7 @@ from app.services.retaining_wall_calculator import run_retaining_wall_analysis
 from app.services.rock_bearing_capacity import run_rock_bearing_capacity
 from app.services.ground_improvement import run_ground_improvement
 from app.services.rock_socket_pile import run_rock_socket_pile
-from app.services.calculators import _founding_layer, _resolve_field
+from app.services.calculators import _founding_layer, _resolve_field, resolve_layer_field
 from app.services.combined_report_builder import _headline as _history_headline, CALC_TYPE_TITLES
 from app.services import configurations as config_service
 from app.services.calc_validation import check_common_input_ranges
@@ -766,13 +766,22 @@ def run_lateral(req: LateralCapacityRequest, db: Session = Depends(get_db)):
 
     consolidation_type = overrides.get("consolidation_type", "NCS")
 
-    cohesion_t_m2 = overrides.get("cohesion_t_m2")
-    if cohesion_t_m2 is None and soil_type == "cohesive":
-        cohesion_t_m2, _ = _resolve_field(layers, founding, "cohesion_t_m2")
+    # Step D (6 Sep 2026, "everything editable" continuation of Steps A+B+C):
+    # now per-layer-override-aware via resolve_layer_field(), consistent with
+    # every other calculator in this app -- Lateral Capacity only ever
+    # resolves ONE founding layer (the pile's soil condition at its
+    # embedment depth, per IS:2911's simplified equivalent-cantilever
+    # method, not a multi-layer shaft walk like Pile Capacity's skin
+    # friction), so a per-layer override here mainly matters for targeting
+    # that SPECIFIC founding layer precisely rather than every layer in the
+    # borehole -- still a real improvement over the old flat-only form,
+    # which could not distinguish "override this pile's founding layer"
+    # from "override this value everywhere on the borehole".
+    cohesion_t_m2 = None
+    if soil_type == "cohesive":
+        cohesion_t_m2, _ = resolve_layer_field(layers, founding, "cohesion_t_m2", overrides)
 
-    n_value = overrides.get("n_value")
-    if n_value is None:
-        n_value, _ = _resolve_field(layers, founding, "n_value")
+    n_value, _ = resolve_layer_field(layers, founding, "n_value", overrides)
 
     try:
         result = run_lateral_capacity(
