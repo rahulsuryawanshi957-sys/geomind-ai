@@ -586,6 +586,18 @@ foundation combinations, in ~1 hour instead of a full day. Phases:
     multi-tenant/multi-org rearchitecture itself (separate organizations, per-company data
     isolation, billing, legal docs) was discussed but explicitly deferred, not started, and
     is NOT reflected anywhere in this codebase yet.
+17. **🔶 IN PROGRESS — "Everything editable": per-layer manual overrides, started 4 Sep
+    2026.** See entry #126 for Steps A (shared `resolve_layer_field()` helper, extracted from
+    Liquefaction's own already-correct pattern) + B (wired into Batch Analysis, both SBC and
+    the true multi-layer settlement engine) -- **DONE, 232 backend tests pass, not yet
+    pushed**. Steps C (Pile Capacity + Pile Group) and D (Lateral Capacity) remain **OPEN**
+    -- these calculators still only support a flat/global override, not a per-layer one, per
+    entry #126's own "remaining scope" note. Rock Bearing Capacity, Rock Socket Pile, and
+    Retaining Wall do NOT need this extension (confirmed not borehole/layer-based -- already
+    fully manual/editable by design). **If picking this up fresh: ask Raahi whether entry
+    #126 has been pushed and live-verified, and whether Steps C/D are still wanted next** --
+    this whole effort started from Raahi's own words wanting full confidence that nothing in
+    a calculation is a black box she can't manually correct.
 
 If you're picking this up fresh: **ask Raahi which phase they're on** before assuming:
 they may have skipped ahead or asked for something adjacent (this has happened before —
@@ -7388,6 +7400,148 @@ scoped).
      complete and consistent across the whole app, never partial-by-accident) to the two
      places it was still incomplete: the specific field names checked, and the very fact that
      the N-value check was silently dead.
+
+     **Commit hash:** pending -- not yet pushed. Once Raahi completes the zip+Termux push
+     workflow (see the section at the end of this file), record the resulting commit hash
+     here.
+
+126. **"Everything editable" -- per-layer manual overrides, Steps A+B, 4 Sep 2026, commit
+     pending (zip + Termux push workflow, not yet pushed as of this writing).**
+
+     Raahi's own words: she wants EVERYTHING editable -- specifically, the ability to
+     manually correct an individual soil layer's own values (c/phi/density/N-value/Cc/e0)
+     while running a calculation, not just a single flat value forced onto every layer at
+     once. A full-app diagnosis (delivered in-conversation) found this already existed, but
+     only in ONE place: `run_liquefaction_analysis`'s own `_get`/`_get_required` closures
+     already checked a per-layer override (`overrides["<layer_id>"]["field"]`) before falling
+     back to a flat/global override, then the layer's own value, then auto-sourcing.
+     EVERYWHERE ELSE that resolves a value from a soil layer -- Batch Analysis's shear SBC,
+     the true multi-layer settlement engine, Pile Capacity, Pile Group, Lateral Capacity --
+     only ever supported the flat/global form. Raahi chose to do Steps A (extract the
+     already-correct Liquefaction pattern into one shared function) and B (wire it into Batch
+     Analysis, both SBC and settlement) together, in one sitting; Pile Capacity/Pile Group
+     (Step C) and Lateral Capacity (Step D) remain **OPEN**, to be picked up next.
+
+     **Step A -- pure refactor, zero behavior change (confirmed by re-running every existing
+     test unmodified):**
+     - New function `resolve_layer_field(layers, target, field, overrides, fallback=True,
+       default=None)` in `app/services/calculators.py`, extracted verbatim from
+       `run_liquefaction_analysis`'s own `_get`/`_get_required` closures. Resolution order:
+       (1) `overrides[target.id][field]` -- per-layer, wins for that layer only; (2)
+       `overrides[field]` (only when not itself a dict, so a per-layer sub-dict under a
+       coincidentally-field-shaped key can never be misread as a flat override) -- applies to
+       every layer; (3) the target layer's own recorded value; (4) if `fallback=True`,
+       `_resolve_field`'s existing nearest-neighbour/borehole-average auto-source chain, else
+       a caller-supplied `default`. Returns `(value, source_note)` always.
+     - `run_liquefaction_analysis`'s own `_get`/`_get_required` now delegate to this shared
+       function instead of keeping their own copy of the rule -- confirmed byte-identical
+       behavior via this project's existing liquefaction-exercising tests
+       (`test_report_generator.py`, `test_step16_integration.py`) re-run unmodified, plus a
+       new direct equivalence test.
+
+     **Step B -- wired into Batch Analysis (grid AND exact-pairs, both share
+     `_run_one_batch_case`), genuinely new capability:**
+     - `_run_one_batch_case`'s `field()` closure (resolves cohesion/phi/density/specific
+       gravity/moisture for the SBC engines) now calls `resolve_layer_field()` instead of its
+       own flat-only check. **Backward-compat guard, not just an incidental side effect:**
+       `parameter_trace`'s existing `"source"` values ("override" for a flat override,
+       "founding layer" for auto-sourced) are DELIBERATELY preserved byte-identical --
+       `test_traceability.py` asserts exact string equality on these
+       (`trace["cohesion_t_m2"]["source"] == "founding layer"`), so `field()` translates
+       `resolve_layer_field`'s own richer source_note back to these exact existing labels for
+       the flat/auto-sourced cases, and only ever produces the genuinely NEW label
+       `"per-layer override"` for the case that never existed before this entry. Verified by
+       a dedicated backward-compat test alongside the new-capability tests.
+     - The true multi-layer settlement engine (`run_settlement_multilayer`) -- arguably the
+       most important place for this, since it's the ONE engine that already walks through
+       every real sub-layer within the influence zone individually -- now resolves e0, Cc,
+       and N-value (for the Bowles elastic-modulus estimate) per sub-layer via
+       `resolve_layer_field()`, instead of a single flat override forced onto every sub-layer
+       regardless of which one it actually is. This is the literal scenario Raahi described:
+       sub-layer 2's e0 can now be corrected to a specific lab-verified value while sub-layer
+       4's own recorded e0 (or auto-sourced/estimated value) is left completely untouched, in
+       the same settlement run. Since these source-note strings (`e0_source`/`cc_source`) had
+       no exact-match consumer anywhere in this codebase (confirmed by grep -- only a
+       `.startswith("estimated")` check exists, unaffected), no backward-compat translation
+       shim was needed here, unlike Batch's own `field()`.
+     - `_cumulative_overburden_stress` (P0 -- feeds every sub-layer's stress increment in
+       settlement, and is also used by Batch's own shear/settlement calls) previously forced
+       ONE flat density override onto every layer it walked through from ground surface to
+       the depth of interest, which is wrong the moment a real site has more than one
+       distinct stratum above that depth (the overwhelmingly common case) -- now resolves
+       each layer's own density via `resolve_layer_field()` too, so a per-layer density
+       correction affects only the specific layer it targets.
+     - `schemas.py`'s `BatchRunRequest` docstring updated to document the new per-layer form
+       alongside the existing flat form, and to explicitly note `gamma_avg_above_t_m3` stays
+       flat-only (a thickness-weighted average ACROSS layers by definition, not one layer's
+       own property -- there was never a meaningful "per-layer" version of this one to add).
+     - **Frontend, `BatchAnalysis.tsx`:** the existing "Layers in this borehole... override
+       soil type per layer" panel (previously soil-type-only) gained a new per-layer edit
+       toggle (new `SlidersHorizontal` icon button per layer row) that expands a compact
+       8-field grid (cohesion, phi, density, specific gravity, moisture, N-value, Cc, e0 --
+       exactly the fields `resolve_layer_field()` actually supports; `gamma_avg_above_t_m3`/
+       `influence_zone_m`/`elastic_modulus_t_m2`/`lambda_correction` were deliberately left
+       out of this per-layer grid since none of them are genuine per-layer concepts, matching
+       the backend's own scope exactly). Each input is pre-filled with the layer's own
+       current value as a placeholder (so it's visually obvious what's being overridden, not
+       just an empty box), and only sent if the person actually types something. New state
+       `layerFieldOverrides: Record<layerId, Record<fieldKey, string>>` merged into
+       `buildOverridesPayload()`'s existing output alongside the pre-existing
+       `layer_soil_type` special key (safe -- layer ids are UUIDs, can never collide with a
+       real field-name key or with that literal string). The existing "Clear N layer
+       overrides" button and edited-count badges were extended to also count/clear the new
+       field overrides, not just soil-type ones.
+
+     **New test file `tests/test_step18e_layer_overrides.py`** -- 12 assertions covering:
+     `resolve_layer_field()`'s own 4-level resolution order directly (no override / flat
+     override / per-layer override / per-layer-wins-over-flat-for-that-layer-only /
+     override-doesn't-leak-to-other-fields / fallback=False returns default /
+     fallback=True still auto-sources); Batch grid mode's per-layer override changing only
+     the case whose founding layer it targets, leaving a case founded in a different layer
+     completely unaffected, AND the exact `parameter_trace` shape for both the new and
+     pre-existing source labels; Batch exact-pairs mode's case-level overrides supporting the
+     same per-layer form (confirms the sharing between grid/exact-pairs modes held for the
+     new capability too); the settlement engine's per-layer e0 override changing only the
+     targeted sub-layer's own contribution (confirmed via each sub-layer's own `working`
+     formula string in `layer_report`, showing the overridden vs. untouched values side by
+     side); and `_cumulative_overburden_stress`'s own per-layer density override reaching the
+     final settlement result. **All 12 pass**, and the ENTIRE prior 220-assertion suite was
+     re-run fresh alongside them with zero unrelated failures, confirming Steps A+B are fully
+     backward-compatible -- **232 backend assertions across 15 files total, 0 failures.**
+
+     Frontend syntax-checked (`tsc --ignoreConfig --noEmit --skipLibCheck --jsx react-jsx`)
+     across the full `src/` tree -- one genuine type error was found and fixed during this
+     entry itself (a `.reduce()` call needed an explicit accumulator type,
+     `TS18046: 'n' is of type 'unknown'`), confirmed resolved; zero other new errors
+     introduced beyond this project's own pre-existing `TS7xxx`/`TS2307`-class noise (missing
+     `node_modules` in this sandbox, present in every file regardless of whether this entry
+     touched it).
+
+     **Honestly could NOT be tested in this sandbox:** the full `/api/calculators/batch` and
+     `/api/calculators/batch-cases` HTTP request/response cycle end-to-end, and the actual
+     rendered `BatchAnalysis.tsx` UI in a browser (no SQLAlchemy, no `node_modules`/no
+     network, same standing limitations as every prior entry). What WAS directly tested is
+     every actual calculation function this entry touched
+     (`resolve_layer_field`/`run_batch_matrix`/`run_batch_cases`/`run_settlement_multilayer`/
+     `_cumulative_overburden_stress`), with real per-layer override scenarios, not just
+     reasoned about. **Raahi should spot-check live:** pick a borehole with at least two
+     layers in Batch Analysis, tap the new per-layer edit icon on one layer, change its
+     cohesion to an obviously different test value, run the batch, and confirm only footing
+     depths that actually found in THAT layer show a different shear SBC -- footings founding
+     in other layers should be completely unchanged.
+
+     **No existing calculation formula was changed anywhere in this entry** -- every
+     modification either extracts existing logic into a shared function (Step A, zero
+     behavior change) or extends WHICH value gets fed into an unchanged formula (Step B) --
+     the formulas themselves (SBC, settlement consolidation, overburden stress) are untouched.
+
+     **Remaining scope, explicitly NOT done in this entry (Raahi's own Steps C/D):** Pile
+     Capacity, Pile Group, and Lateral Capacity still only support flat/global overrides, not
+     per-layer -- these calculators inherently resolve values from MULTIPLE layers along a
+     pile shaft (not just one founding layer), so a per-layer correction arguably matters
+     even more there than in Batch. Rock Bearing Capacity, Rock Socket Pile, and Retaining
+     Wall were confirmed NOT to need this extension at all -- they're not borehole/layer-based
+     calculators; every input is already a direct, always-editable manual field.
 
      **Commit hash:** pending -- not yet pushed. Once Raahi completes the zip+Termux push
      workflow (see the section at the end of this file), record the resulting commit hash

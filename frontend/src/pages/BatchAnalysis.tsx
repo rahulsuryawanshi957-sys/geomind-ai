@@ -68,6 +68,21 @@ const OVERRIDE_FIELDS: { key: string; label: string }[] = [
   { key: 'lambda_correction', label: 'λ correction on consolidation settlement (IS:8009 Table 1; blank = not applied)' },
 ]
 
+// Step B (4 Sep 2026): the subset of OVERRIDE_FIELDS above that are genuine
+// per-SoilLayer properties (so resolve_layer_field() on the backend can
+// apply them to just one specific layer) -- short labels here since these
+// render inline per layer row, not in the wider global-override panel.
+const PER_LAYER_FIELDS: { key: string; label: string }[] = [
+  { key: 'cohesion_t_m2', label: 'c (t/m²)' },
+  { key: 'friction_angle_deg', label: 'φ (°)' },
+  { key: 'bulk_density_t_m3', label: 'γ (t/m³)' },
+  { key: 'specific_gravity', label: 'G' },
+  { key: 'moisture_content_pct', label: 'w (%)' },
+  { key: 'n_value', label: 'N' },
+  { key: 'compression_index_cc', label: 'Cc' },
+  { key: 'initial_void_ratio_e0', label: 'e0' },
+]
+
 // IS:8009 (Part I)-1976, Table 1 "Values of λ" -- used when the pore pressure
 // parameter A (Fig. 10) isn't available. Each category is a RANGE, not a
 // single value (the standard itself says so) -- picking a category only
@@ -95,6 +110,16 @@ export default function BatchAnalysis() {
   const [includeElastic, setIncludeElastic] = useState(false)
   const [rigidityFactor, setRigidityFactor] = useState('1')
   const [layerSoilTypeOverrides, setLayerSoilTypeOverrides] = useState<Record<string, string>>({}) // layer.id -> 'cohesive' | 'noncohesive' | '' (auto)
+  // Step B (4 Sep 2026, "everything editable" request): layer.id -> {field_key: string_value}.
+  // Only the 8 fields resolve_layer_field() actually supports per-layer on the
+  // backend (see app/services/calculators.py) -- gamma_avg_above_t_m3 (a
+  // weighted average ACROSS layers, not one layer's own property),
+  // influence_zone_m (a zone-geometry setting), elastic_modulus_t_m2 and
+  // lambda_correction (both request-level settings, never resolved from a
+  // layer at all) stay global-only, same as before this entry -- there was
+  // never a "per-layer" version of those to add.
+  const [layerFieldOverrides, setLayerFieldOverrides] = useState<Record<string, Record<string, string>>>({})
+  const [expandedLayerId, setExpandedLayerId] = useState<string | null>(null)
   const [overrides, setOverrides] = useState<Record<string, string>>({})
   const [clayLambdaType, setClayLambdaType] = useState('')
   const [showOverrides, setShowOverrides] = useState(false)
@@ -197,7 +222,9 @@ export default function BatchAnalysis() {
   const exactInvalidLines = exactParsed.invalidLines
   const exactCaseIds = exactCases.map((c) => c.case_id)
   const exactDuplicateIds = [...new Set(exactCaseIds.filter((id, i) => exactCaseIds.indexOf(id) !== i))]
-  const activeLayerOverrideCount = Object.values(layerSoilTypeOverrides).filter((v) => v).length
+  const activeLayerFieldOverrideCount = Object.values(layerFieldOverrides)
+    .reduce((n: number, fields) => n + Object.values(fields).filter((v) => v !== '' && v != null).length, 0)
+  const activeLayerOverrideCount = Object.values(layerSoilTypeOverrides).filter((v) => v).length + activeLayerFieldOverrideCount
   const activeOverrideCount = Object.values(overrides).filter((v) => v !== '' && v != null).length + activeLayerOverrideCount
   // Step 5 -- key -> display label lookup built from GET /batch-methods, so
   // the results table never hard-codes a method name either.
@@ -240,6 +267,18 @@ export default function BatchAnalysis() {
     }
     const layerOv = Object.fromEntries(Object.entries(layerSoilTypeOverrides).filter(([, v]) => v))
     if (Object.keys(layerOv).length) out.layer_soil_type = layerOv
+    // Step B (4 Sep 2026): merge per-layer field overrides in, keyed by
+    // layer id -- e.g. out["<layer_id>"] = {"cohesion_t_m2": 5.5}. Layer
+    // ids are UUIDs (see app/models.py's gen_id()), so this can never
+    // collide with a real field name key or with the "layer_soil_type"
+    // key above.
+    for (const [layerId, fields] of Object.entries(layerFieldOverrides)) {
+      const parsed: Record<string, number> = {}
+      for (const [key, v] of Object.entries(fields)) {
+        if (v !== '' && v != null && !isNaN(parseFloat(v))) parsed[key] = parseFloat(v)
+      }
+      if (Object.keys(parsed).length) out[layerId] = parsed
+    }
     if (includeElastic) out.include_elastic = true
     return out
   }
@@ -382,33 +421,75 @@ export default function BatchAnalysis() {
               </select>
 
               {selectedBorehole && (
-                <div className="mt-3 pt-3 border-t border-white/[0.06] space-y-1.5 max-h-56 overflow-y-auto">
+                <div className="mt-3 pt-3 border-t border-white/[0.06] space-y-1.5 max-h-72 overflow-y-auto">
                   <p className="text-[11px] text-slate-500 mb-1">
-                    Layers in this borehole (auto-picked by depth) — override soil type per layer to test "what if this were sand/clay instead":
+                    Layers in this borehole (auto-picked by depth) — override soil type, or tap <SlidersHorizontal size={10} className="inline" /> to correct any value on just this one layer:
                   </p>
-                  {selectedBorehole.layers.map((l: any) => (
-                    <div key={l.id} className="text-xs text-slate-400 flex items-center justify-between gap-2">
-                      <span className="flex-1 min-w-0 truncate">
-                        {l.from_m}–{l.to_m}m {l.classification ? `(${l.classification})` : ''}
-                        <span className="text-slate-500 ml-1">
-                          {l.cohesion_t_m2 == null && l.n_value != null ? 'SPT only' : l.cohesion_t_m2 == null ? 'partial' : 'full'}
+                  {selectedBorehole.layers.map((l: any) => {
+                    const isExpanded = expandedLayerId === l.id
+                    const fieldsForThisLayer = layerFieldOverrides[l.id] || {}
+                    const activeCountThisLayer = Object.values(fieldsForThisLayer).filter((v) => v !== '' && v != null).length
+                    return (
+                    <div key={l.id} className="text-xs text-slate-400">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex-1 min-w-0 truncate">
+                          {l.from_m}–{l.to_m}m {l.classification ? `(${l.classification})` : ''}
+                          <span className="text-slate-500 ml-1">
+                            {l.cohesion_t_m2 == null && l.n_value != null ? 'SPT only' : l.cohesion_t_m2 == null ? 'partial' : 'full'}
+                          </span>
+                          {activeCountThisLayer > 0 && <span className="text-violet-400 ml-1">· {activeCountThisLayer} edited</span>}
                         </span>
-                      </span>
-                      <select
-                        className="gm-input text-[11px] py-0.5 w-28 shrink-0"
-                        value={layerSoilTypeOverrides[l.id] || ''}
-                        onChange={(e) => setLayerSoilTypeOverrides((prev) => ({ ...prev, [l.id]: e.target.value }))}
-                      >
-                        <option value="">Auto</option>
-                        <option value="cohesive">Force Clay</option>
-                        <option value="noncohesive">Force Sand</option>
-                      </select>
+                        <button
+                          onClick={() => setExpandedLayerId(isExpanded ? null : l.id)}
+                          className={`p-1 rounded shrink-0 ${activeCountThisLayer > 0 ? 'text-violet-400 bg-violet-500/10' : 'text-slate-500 hover:text-slate-300'}`}
+                          title="Edit this layer's values"
+                        >
+                          <SlidersHorizontal size={12} />
+                        </button>
+                        <select
+                          className="gm-input text-[11px] py-0.5 w-24 shrink-0"
+                          value={layerSoilTypeOverrides[l.id] || ''}
+                          onChange={(e) => setLayerSoilTypeOverrides((prev) => ({ ...prev, [l.id]: e.target.value }))}
+                        >
+                          <option value="">Auto</option>
+                          <option value="cohesive">Force Clay</option>
+                          <option value="noncohesive">Force Sand</option>
+                        </select>
+                      </div>
+                      {isExpanded && (
+                        <div className="mt-1.5 mb-2 p-2 rounded-lg bg-white/[0.03] grid grid-cols-4 gap-1.5">
+                          {PER_LAYER_FIELDS.map((f) => (
+                            <label key={f.key} className="block">
+                              <span className="text-[9px] text-slate-500 block truncate" title={f.label}>{f.label}</span>
+                              <input
+                                type="number" step="any"
+                                className="gm-input text-[11px] py-0.5 w-full"
+                                placeholder={l[f.key] != null ? String(l[f.key]) : '—'}
+                                value={fieldsForThisLayer[f.key] ?? ''}
+                                onChange={(e) => setLayerFieldOverrides((prev) => ({
+                                  ...prev,
+                                  [l.id]: { ...prev[l.id], [f.key]: e.target.value },
+                                }))}
+                              />
+                            </label>
+                          ))}
+                          {activeCountThisLayer > 0 && (
+                            <button
+                              onClick={() => setLayerFieldOverrides((prev) => { const next = { ...prev }; delete next[l.id]; return next })}
+                              className="col-span-4 text-[10px] text-violet-400 hover:text-violet-300 text-left pt-0.5"
+                            >
+                              Clear this layer's {activeCountThisLayer} edit{activeCountThisLayer !== 1 ? 's' : ''}
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  ))}
+                    )
+                  })}
                   <p className="text-[11px] text-slate-500 pt-1">Water table: {selectedBorehole.water_table_depth_m ?? '—'} m</p>
                   {activeLayerOverrideCount > 0 && (
                     <button
-                      onClick={() => setLayerSoilTypeOverrides({})}
+                      onClick={() => { setLayerSoilTypeOverrides({}); setLayerFieldOverrides({}) }}
                       className="text-[11px] text-violet-400 hover:text-violet-300"
                     >
                       Clear {activeLayerOverrideCount} layer override{activeLayerOverrideCount !== 1 ? 's' : ''}

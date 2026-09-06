@@ -549,6 +549,64 @@ def _founding_layer(layers: list, depth_m: float):
     return ordered[-1]
 
 
+def resolve_layer_field(layers: list, target, field: str, overrides: dict | None = None, fallback: bool = True, default=None):
+    """
+    Step A (4 Sep 2026, "everything editable" request) -- the single, shared
+    per-layer-override resolution rule, extracted from
+    run_liquefaction_analysis's own `_get`/`_get_required` closures (added
+    when liquefaction was first built) so every calculator that resolves a
+    value from a specific soil layer uses the IDENTICAL rule, rather than
+    each one growing its own slightly-different version over time (the
+    exact drift risk Step 2's `_run_one_batch_case` refactor already
+    guarded against for grid-vs-exact-pairs mode -- same reasoning, wider
+    scope). This function is a pure refactor: `run_liquefaction_analysis`'s
+    own behavior is unchanged by it (see tests/
+    test_step18e_layer_overrides.py's own liquefaction-equivalence test),
+    and every OTHER caller (Batch's `_run_one_batch_case`, per this same
+    commit) gains this exact, already-correct-and-relied-upon rule for the
+    first time.
+
+    Resolution order, checked in this exact sequence:
+    1. `overrides[target.id][field]` -- a PER-LAYER override, keyed by this
+       specific layer's own `id`. Wins over everything else for this layer
+       only; a different layer with the same `field` unset here falls
+       through to the rules below for ITS OWN resolution.
+    2. `overrides[field]` -- a flat, BOREHOLE-WIDE override (applies to
+       every layer resolved this way, not just `target`). Only checked when
+       `overrides[field]` is not itself a dict, so a per-layer-keyed
+       sub-dict under a coincidentally-field-shaped key can never be
+       misread as a flat override.
+    3. `target`'s own recorded value for `field`, if it has one.
+    4. If `fallback=True` (the default): `_resolve_field`'s existing
+       nearest-layer-above/below-then-borehole-average chain (see that
+       function's own docstring). If `fallback=False`: `default` instead --
+       used for fields that are not genuinely "look at neighbouring soil
+       layers" candidates (e.g. liquefaction's own per-run correction
+       factors like hammer_energy_correction, which live on the REQUEST,
+       not on any SoilLayer, so borrowing a neighbour's value would be
+       meaningless).
+
+    Returns (value, source_note) always -- `source_note` distinguishes
+    "manual override (this layer)" / "manual override (all layers)" /
+    a real layer range+direction note / "missing", so every calculator's
+    own traceability (`parameter_trace`, `overrides_applied`, etc.) can
+    keep reporting exactly where each number came from, unchanged in
+    meaning from before this refactor.
+    """
+    overrides = overrides or {}
+    per_layer = overrides.get(getattr(target, "id", None))
+    if isinstance(per_layer, dict) and field in per_layer:
+        return per_layer[field], "manual override (this layer)"
+    if field in overrides and not isinstance(overrides[field], dict):
+        return overrides[field], "manual override (all layers)"
+    direct = getattr(target, field, None)
+    if direct is not None:
+        return direct, f"{target.from_m}-{target.to_m}m (this layer)"
+    if not fallback:
+        return default, "missing" if default is None else "default"
+    return _resolve_field(layers, target, field)
+
+
 def _resolve_field(layers: list, founding, field: str):
     """
     founding layer's own value if it has one; else the nearest layer above
@@ -1049,13 +1107,38 @@ def _run_one_batch_case(
         parameter_trace = {}
 
         def field(name):
-            if overrides.get(name) is not None:
-                parameter_trace[name] = {"source": "override", "value": overrides[name]}
-                return overrides[name]
-            val, _ = _resolve_field(calc_layers, founding, name)
+            # Step B (4 Sep 2026, "everything editable" request): now goes
+            # through the shared resolve_layer_field() (same rule Batch's
+            # sibling calculator run_liquefaction_analysis already used --
+            # see that function's own Step A refactor comment), which adds
+            # a NEW capability this closure never had before: a per-layer
+            # override keyed by this specific layer's own id
+            # ({"<layer_id>": {"cohesion_t_m2": 3.5}}), checked BEFORE the
+            # existing flat/global override ({"cohesion_t_m2": 3.5} applied
+            # to every case) and before auto-sourcing.
+            #
+            # The `source` label written into parameter_trace below is
+            # translated from resolve_layer_field's own source_note rather
+            # than exposed raw, specifically to keep this dict's existing
+            # values ("override" / "founding layer") byte-identical to
+            # every request made before this fix -- test_traceability.py
+            # asserts exact string equality on these
+            # (e.g. `trace["cohesion_t_m2"]["source"] == "founding layer"`),
+            # and those assertions describe a real, external response
+            # shape other code may already depend on, not just this
+            # function's own internals. "per-layer override" is the one
+            # genuinely NEW label -- nothing before this fix could ever
+            # produce it, so no existing behavior changes meaning under it.
+            val, source_note = resolve_layer_field(calc_layers, founding, name, overrides)
             if val is None:
                 raise ValueError(f"No layer in this borehole has '{name}' -- add it as a manual override to run this batch.")
-            parameter_trace[name] = {"source": "founding layer", "value": val}
+            if source_note == "manual override (this layer)":
+                label = "per-layer override"
+            elif source_note == "manual override (all layers)":
+                label = "override"
+            else:
+                label = "founding layer"
+            parameter_trace[name] = {"source": label, "value": val}
             return val
 
         cohesion = field("cohesion_t_m2")
@@ -1450,26 +1533,30 @@ def _cumulative_overburden_stress(layers: list, z: float, overrides: dict | None
     layer starts below ground level (a logging gap near the surface -- the
     top stratum often isn't separately sampled), that gap is filled using
     the shallowest layer's own (fallback-resolved) density too. A manual
-    `overrides["bulk_density_t_m3"]` pin, if given, wins over all of that."""
+    `overrides["bulk_density_t_m3"]` pin, if given, wins over all of that --
+    OR, since Step B (4 Sep 2026, "everything editable" request), a
+    per-layer pin (`overrides["<layer_id>"]["bulk_density_t_m3"]`) for just
+    ONE layer's own contribution to this stress sum, via the shared
+    resolve_layer_field(). This matters here specifically because this
+    function genuinely walks through every real layer above the point of
+    interest, unlike a single founding-layer lookup -- a flat override
+    previously forced the SAME density onto every one of them, which is
+    wrong whenever the real site has more than one distinct stratum above
+    the depth being checked (the overwhelmingly common case)."""
     if not layers:
         return 0.0
     overrides = overrides or {}
-    override_gamma = overrides.get("bulk_density_t_m3")
     ordered = sorted(layers, key=lambda l: l.from_m)
     total = 0.0
     if ordered[0].from_m > 0:
-        gamma = override_gamma
-        if gamma is None:
-            gamma, _ = _resolve_field(layers, ordered[0], "bulk_density_t_m3")
+        gamma, _ = resolve_layer_field(layers, ordered[0], "bulk_density_t_m3", overrides)
         if gamma is not None:
             total += gamma * (min(z, ordered[0].from_m) - 0.0)
     for l in ordered:
         top, bottom = max(0.0, l.from_m), min(z, l.to_m)
         if bottom <= top:
             continue
-        gamma = override_gamma
-        if gamma is None:
-            gamma, _ = _resolve_field(layers, l, "bulk_density_t_m3")
+        gamma, _ = resolve_layer_field(layers, l, "bulk_density_t_m3", overrides)
         if gamma is None:
             continue
         total += gamma * (bottom - top)
@@ -1729,10 +1816,25 @@ def run_settlement_multilayer(
             raise ValueError(f"Layer {l.from_m}-{l.to_m}m: overburden stress works out to zero or negative -- check bulk densities above it.")
 
         if is_cohesive:
-            e0 = overrides.get("initial_void_ratio_e0")
-            e0_source = "override" if e0 is not None else None
-            if e0 is None:
-                e0, e0_source = _resolve_field(layers, l, "initial_void_ratio_e0")
+            # Step B (4 Sep 2026, "everything editable" request): e0/Cc/N
+            # (for Es) now go through the shared resolve_layer_field() --
+            # this is the actual heart of what was asked for ("settlement
+            # ke time layering manual karni ho"): the OLD code below only
+            # ever checked a single FLAT overrides["initial_void_ratio_e0"]
+            # value applied identically to EVERY sub-layer in the influence
+            # zone, with no way to say "sub-layer 2's e0 is 0.8 but
+            # sub-layer 4's is 1.2" -- exactly the gap Raahi described.
+            # resolve_layer_field checks a per-layer override
+            # (overrides["<layer_id>"]["initial_void_ratio_e0"]) FIRST, then
+            # falls back to this same flat/global override, then the
+            # layer's own recorded value, then _resolve_field's existing
+            # neighbour/average auto-source -- so a flat override still
+            # works exactly as before for anyone not using the new
+            # per-layer form. The "estimated from Gs/moisture/density" and
+            # "estimated from void ratio" fallbacks-of-last-resort below are
+            # UNCHANGED -- they only ever fire after this real/overridden/
+            # auto-sourced value comes back None, same as before.
+            e0, e0_source = resolve_layer_field(layers, l, "initial_void_ratio_e0", overrides)
             if e0 is None:
                 # No lab-tested e0 anywhere on this borehole -- estimate from the
                 # standard 3-phase relationship (Gs, moisture content, bulk
@@ -1750,10 +1852,7 @@ def run_settlement_multilayer(
                 )
             sl["e0_source"] = e0_source
 
-            cc = overrides.get("compression_index_cc")
-            cc_source = "override" if cc is not None else None
-            if cc is None:
-                cc, cc_source = _resolve_field(layers, l, "compression_index_cc")
+            cc, cc_source = resolve_layer_field(layers, l, "compression_index_cc", overrides)
             if cc is None:
                 # No lab-tested Cc anywhere on this borehole -- estimate from void ratio,
                 # same empirical correlation as the reference workbook's Input!Z column
@@ -1767,9 +1866,7 @@ def run_settlement_multilayer(
             if consolidation_type == "OCS" or include_elastic:
                 es = elastic_modulus_t_m2
                 if es is None:
-                    n_for_es = overrides.get("n_value")
-                    if n_for_es is None:
-                        n_for_es, _ = _resolve_field(layers, l, "n_value")
+                    n_for_es, _ = resolve_layer_field(layers, l, "n_value", overrides)
                     if n_for_es is not None:
                         es = 113.7931 * (n_for_es + 6)  # Bowles (5th ed., p.316) -- matches the reference workbook exactly
                 if es is None:
@@ -1788,10 +1885,7 @@ def run_settlement_multilayer(
                 )
                 sl["steinbrenner_O"] = (4 / math.pi) * (M + N_)
         else:
-            n_val = overrides.get("n_value")
-            n_source = "override" if n_val is not None else None
-            if n_val is None:
-                n_val, n_source = _resolve_field(layers, l, "n_value")
+            n_val, n_source = resolve_layer_field(layers, l, "n_value", overrides)
             if n_val is None:
                 raise ValueError(f"Layer {l.from_m}-{l.to_m}m: no n_value anywhere in this borehole to fall back on.")
             if n_val <= 3:
@@ -2122,14 +2216,17 @@ def run_liquefaction_analysis(
         raise ValueError("earthquake_magnitude_mw is required.")
     msf = (10 ** 2.24) / (mw ** 2.56)
 
+    # Step A (4 Sep 2026) refactor: both closures below now delegate to the
+    # shared resolve_layer_field() (see its own docstring) instead of each
+    # keeping its own copy of the override-resolution rule -- behavior is
+    # unchanged (confirmed by this project's own liquefaction regression
+    # tests re-run unmodified, plus a new equivalence test in
+    # tests/test_step18e_layer_overrides.py), this only removes the
+    # duplication so Batch/Pile/etc can now share the exact same rule
+    # rather than growing their own slightly-different copies.
     def _get(layer, field, default=None):
-        per_layer = overrides.get(getattr(layer, "id", None))
-        if isinstance(per_layer, dict) and field in per_layer:
-            return per_layer[field]
-        if field in overrides and not isinstance(overrides[field], dict):
-            return overrides[field]
-        val = getattr(layer, field, None)
-        return val if val is not None else default
+        value, _source = resolve_layer_field(ordered, layer, field, overrides, fallback=False, default=default)
+        return value
 
     def _get_required(layer, field):
         """Override/direct value if present; else the nearest recorded layer
@@ -2139,15 +2236,7 @@ def run_liquefaction_analysis(
         liquefaction run failing on one incomplete layer. Returns
         (value, source_note); value is None only if truly no layer anywhere
         on this borehole has this field and no override was given either."""
-        per_layer = overrides.get(getattr(layer, "id", None))
-        if isinstance(per_layer, dict) and field in per_layer:
-            return per_layer[field], "manual override (this layer)"
-        if field in overrides and not isinstance(overrides[field], dict):
-            return overrides[field], "manual override (all layers)"
-        direct = getattr(layer, field, None)
-        if direct is not None:
-            return direct, f"{layer.from_m}-{layer.to_m}m (this layer)"
-        return _resolve_field(ordered, layer, field)
+        return resolve_layer_field(ordered, layer, field, overrides, fallback=True)
 
     ordered = sorted(layers, key=lambda l: l.from_m)
     K = L = 0.0

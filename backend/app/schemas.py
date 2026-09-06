@@ -127,7 +127,16 @@ class BatchRunRequest(BaseModel):
     and any field that layer is missing is filled from neighbouring layers or
     a borehole-wide average (see run_batch_matrix in services/calculators.py).
     `overrides` lets Raahi manually pin any field (e.g. {"cohesion_t_m2": 3.5})
-    to skip auto-sourcing for that field across the whole batch.
+    to skip auto-sourcing for that field across the whole batch -- OR, since
+    Step B (4 Sep 2026, "everything editable" request), pin it for just ONE
+    specific soil layer instead, keyed by that layer's own `id`
+    ({"<layer_id>": {"cohesion_t_m2": 3.5}}) -- e.g. layer 2 keeps its own
+    recorded cohesion while layer 4's is manually corrected to 5.0, both in
+    the same batch run. A per-layer override for a field wins over a flat
+    override for that SAME field on that SAME layer; every other layer still
+    uses the flat override (or auto-sources) as before. See
+    services/calculators.py's resolve_layer_field() for the exact resolution
+    order.
     """
     borehole_id: str
     widths_m: list[float]
@@ -140,7 +149,13 @@ class BatchRunRequest(BaseModel):
     rigidity_factor: float = 1.0
     overrides: dict = {}  # optional manual pins: cohesion_t_m2, friction_angle_deg,
     # bulk_density_t_m3, gamma_avg_above_t_m3, specific_gravity, moisture_content_pct,
-    # n_value, compression_index_cc, initial_void_ratio_e0, elastic_modulus_t_m2, soil_type
+    # n_value, compression_index_cc, initial_void_ratio_e0, elastic_modulus_t_m2, soil_type --
+    # each either as a flat, batch-wide key, OR nested one level under a specific layer's own
+    # `id` for a per-layer-only pin (see this class's own docstring above). gamma_avg_above_t_m3
+    # is the one field this does NOT apply per-layer to -- it's a thickness-weighted average
+    # across every layer above the founding depth by definition, not one layer's own property
+    # (see run_batch_matrix's own docstring), so only the flat, batch-wide form is meaningful
+    # for it.
     replacement: SoilReplacementInput | None = None  # Step 3 -- applied to EVERY combination in the grid (batch-level; grid mode has no per-combination case concept)
     method: str | None = None  # Step 5 -- bearing-capacity method for the WHOLE grid. None -> existing
     # default (IS:6403), so pre-Step-5 requests behave identically. See
