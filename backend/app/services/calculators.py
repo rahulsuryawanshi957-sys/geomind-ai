@@ -640,11 +640,28 @@ def _resolve_field(layers: list, founding, field: str):
     return None, "missing"
 
 
-def _weighted_overburden(layers: list, depth_m: float, field: str = "bulk_density_t_m3"):
+def _weighted_overburden(layers: list, depth_m: float, field: str = "bulk_density_t_m3",
+                          water_table_depth_m: float | None = None):
     """Thickness-weighted average of `field` across every layer from ground
     level (0m) down to depth_m. This is what 'average density above the
     footing' means physically -- a genuinely borehole-wide quantity spanning
-    every layer down to the founding depth, not one layer's property."""
+    every layer down to the founding depth, not one layer's property.
+
+    Water-table buoyancy correction (fixed 7 Sep 2026, Batch Analysis
+    independent engineering audit -- CRITICAL finding): when `field` is
+    bulk_density_t_m3 and a water_table_depth_m is given, any portion of a
+    layer BELOW the water table contributes its SUBMERGED unit weight
+    (bulk - 1.0 t/m3, gamma_w = 1.0) instead of full bulk/moist weight --
+    the same convention already established and used elsewhere in this file
+    for liquefaction's `_stress_increment` (see that function's own
+    docstring for the exact rule: full bulk above the water table, bulk-1
+    below it, a straddling layer split proportionally). Before this fix,
+    this function always used full bulk density regardless of the water
+    table, which OVERSTATES the effective overburden pressure `q` used in
+    IS:6403's q(Nq-1) term whenever the water table sits above the founding
+    depth -- a real, common site condition -- making the reported net SBC
+    unconservative (see BATCH_ANALYSIS_VERIFICATION.md for the quantified
+    effect: ~29% overestimate in a representative case)."""
     total_t, weighted = 0.0, 0.0
     for l in layers:
         top, bottom = max(0.0, l.from_m), min(depth_m, l.to_m)
@@ -654,7 +671,15 @@ def _weighted_overburden(layers: list, depth_m: float, field: str = "bulk_densit
         if v is None:
             continue
         t = bottom - top
-        weighted += v * t
+        if field == "bulk_density_t_m3" and water_table_depth_m is not None and bottom > water_table_depth_m:
+            if top >= water_table_depth_m:
+                weighted += (v - 1.0) * t
+            else:
+                above = water_table_depth_m - top
+                below = bottom - water_table_depth_m
+                weighted += v * above + (v - 1.0) * below
+        else:
+            weighted += v * t
         total_t += t
     return (weighted / total_t) if total_t > 0 else None
 
@@ -1147,12 +1172,26 @@ def _run_one_batch_case(
         sg = field("specific_gravity")
         wc = field("moisture_content_pct")
 
+        # Water-table bug fix (Step 2): resolved ONCE, used by BOTH calls below.
+        # Moved above gamma_above's computation (7 Sep 2026 audit fix) since
+        # gamma_above now needs it too -- see _weighted_overburden's own
+        # docstring for why.
+        if overrides.get("water_table_depth_m") is not None:
+            effective_water_table_depth_m = overrides["water_table_depth_m"]
+            parameter_trace["water_table_depth_m"] = {"source": "override", "value": effective_water_table_depth_m}
+        else:
+            effective_water_table_depth_m = water_table_depth_m
+            parameter_trace["water_table_depth_m"] = {"source": "borehole", "value": effective_water_table_depth_m}
+
         if overrides.get("gamma_avg_above_t_m3") is not None:
             gamma_above = overrides["gamma_avg_above_t_m3"]
             parameter_trace["gamma_avg_above_t_m3"] = {"source": "override", "value": gamma_above}
         else:
-            gamma_above = _weighted_overburden(calc_layers, depth_m, "bulk_density_t_m3") or gamma_base
-            parameter_trace["gamma_avg_above_t_m3"] = {"source": "computed (weighted overburden above founding depth)", "value": gamma_above}
+            gamma_above = _weighted_overburden(
+                calc_layers, depth_m, "bulk_density_t_m3",
+                water_table_depth_m=effective_water_table_depth_m,
+            ) or gamma_base
+            parameter_trace["gamma_avg_above_t_m3"] = {"source": "computed (weighted overburden above founding depth, water-table/buoyancy-corrected)", "value": gamma_above}
 
         _founding_class = (getattr(founding, "classification", None) or "").strip().upper()
         _layer_forced = (overrides.get("layer_soil_type") or {}).get(str(getattr(founding, "id", None)))
@@ -1168,14 +1207,6 @@ def _run_one_batch_case(
         else:
             soil_type = "cohesive" if founding.compression_index_cc is not None else "noncohesive"
             row["soil_type_source"] = "inferred (founding layer has a compression index -- treated as cohesive)"
-
-        # Water-table bug fix (Step 2): resolved ONCE, used by BOTH calls below.
-        if overrides.get("water_table_depth_m") is not None:
-            effective_water_table_depth_m = overrides["water_table_depth_m"]
-            parameter_trace["water_table_depth_m"] = {"source": "override", "value": effective_water_table_depth_m}
-        else:
-            effective_water_table_depth_m = water_table_depth_m
-            parameter_trace["water_table_depth_m"] = {"source": "borehole", "value": effective_water_table_depth_m}
 
         # Step 7: assign the trace BEFORE the validity check below, so even
         # the "no water table at all" failure still leaves a useful partial
@@ -1519,10 +1550,23 @@ def run_batch_cases(
     }
 
 
-def _cumulative_overburden_stress(layers: list, z: float, overrides: dict | None = None) -> float:
+def _cumulative_overburden_stress(layers: list, z: float, overrides: dict | None = None,
+                                   water_table_depth_m: float | None = None) -> float:
     """Sum of gamma_i * thickness_i for every layer between ground level (0m)
     and depth z -- true effective overburden stress at z, built from the
     borehole's actual layers rather than one averaged density.
+
+    Water-table buoyancy correction (fixed 7 Sep 2026, Batch Analysis
+    independent engineering audit -- CRITICAL finding, same root cause as
+    `_weighted_overburden`'s own fix): a layer segment below the water table
+    contributes its SUBMERGED unit weight (bulk - 1.0 t/m3) rather than full
+    bulk weight -- same established convention as `_stress_increment`
+    (liquefaction). Before this fix, "effective overburden stress" here was
+    actually TOTAL (not effective) stress whenever the water table sat above
+    depth z, which overstates P0 in the NCS/OCS consolidation settlement
+    formulas and understates settlement -- making the reported "SBC for
+    allowable settlement" unconservative in exactly the same direction and
+    for exactly the same real site condition as the shear-side bug.
 
     A layer segment missing bulk_density_t_m3 (very common for SPT-only
     layers, which typically record N-value but not lab density) borrows it
@@ -1546,12 +1590,22 @@ def _cumulative_overburden_stress(layers: list, z: float, overrides: dict | None
     if not layers:
         return 0.0
     overrides = overrides or {}
+
+    def _slice_stress(gamma, top, bottom):
+        if water_table_depth_m is None or bottom <= water_table_depth_m:
+            return gamma * (bottom - top)
+        if top >= water_table_depth_m:
+            return (gamma - 1.0) * (bottom - top)
+        above = water_table_depth_m - top
+        below = bottom - water_table_depth_m
+        return gamma * above + (gamma - 1.0) * below
+
     ordered = sorted(layers, key=lambda l: l.from_m)
     total = 0.0
     if ordered[0].from_m > 0:
         gamma, _ = resolve_layer_field(layers, ordered[0], "bulk_density_t_m3", overrides)
         if gamma is not None:
-            total += gamma * (min(z, ordered[0].from_m) - 0.0)
+            total += _slice_stress(gamma, 0.0, min(z, ordered[0].from_m))
     for l in ordered:
         top, bottom = max(0.0, l.from_m), min(z, l.to_m)
         if bottom <= top:
@@ -1559,7 +1613,7 @@ def _cumulative_overburden_stress(layers: list, z: float, overrides: dict | None
         gamma, _ = resolve_layer_field(layers, l, "bulk_density_t_m3", overrides)
         if gamma is None:
             continue
-        total += gamma * (bottom - top)
+        total += _slice_stress(gamma, top, bottom)
     return total
 
 
@@ -1811,7 +1865,7 @@ def run_settlement_multilayer(
             sl["Aw"], sl["aw_note_layer"] = _aw_factor(water_table_depth_m, top, bottom)
         else:
             sl["Aw"], sl["aw_note_layer"] = Aw, aw_note
-        sl["P0"] = _cumulative_overburden_stress(layers, z_mid_surface, overrides)
+        sl["P0"] = _cumulative_overburden_stress(layers, z_mid_surface, overrides, water_table_depth_m=water_table_depth_m)
         if sl["P0"] <= 0:
             raise ValueError(f"Layer {l.from_m}-{l.to_m}m: overburden stress works out to zero or negative -- check bulk densities above it.")
 

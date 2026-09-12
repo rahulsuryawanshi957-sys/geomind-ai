@@ -7661,6 +7661,65 @@ scoped).
 
 ---
 
+128. **Batch Analysis -- Independent Engineering Audit against IS 6403/IS 8009, 7 Sep
+     2026, commit pending (zip + Termux push).** A formal, scope-limited audit (Batch
+     Analysis only -- bearing capacity/shear, settlement, and the combination engine;
+     explicitly not Pile/Liquefaction/Retaining Wall/etc, per the brief) against
+     authoritative references rather than against the Excel baseline. Full write-up:
+     `docs/engineering/BATCH_ANALYSIS_VERIFICATION.md`.
+     - **CRITICAL finding, fixed:** `_weighted_overburden()` (feeds the shear formula's
+       `q(Nq-1)` surcharge term) and `_cumulative_overburden_stress()` (feeds settlement's
+       P0) both used full bulk/moist unit weight for soil below the water table, with no
+       reduction for buoyancy -- standard practice (and IS 6403/IS 8009's own underlying
+       assumption) is to use SUBMERGED unit weight (bulk - 1.0 t/m3) below the water table.
+       The correct convention already existed elsewhere in this exact file
+       (`_stress_increment`, used by liquefaction) but was never applied to Batch
+       Analysis's own overburden calculations. Quantified impact on a representative
+       benchmark (2m x 2m square footing, 3m depth, water table at 1m): net SBC was
+       **29.1% too high** (46.92 vs the correct 36.33 t/m2) -- unconservative/unsafe.
+       Existing tests never caught this because the test fixture's water table (3.0m) sits
+       BELOW its footing depths (1.5m), so the buggy code path was never exercised.
+     - **Fix:** both functions gained an optional `water_table_depth_m` parameter
+       (default `None` -- fully backward compatible) applying the same bulk-above/
+       submerged-below convention as `_stress_increment`, including proportional splitting
+       for a layer straddling the water table. `_run_one_batch_case()`'s water-table
+       resolution was moved earlier in the function so `gamma_above` can use it.
+     - **Verified correct (PASS), not changed:** Nc/Nq/Nγ factors, shape factors, depth
+       factors, the Nγ-term's own water-table correction (Rw), Boussinesq/Newmark stress
+       influence (independently matched to published table values at z/B=0.5/1.0/2.0 --
+       0.701/0.336/0.108), NCS/OCS consolidation settlement, Steinbrenner elastic
+       settlement, safety-factor placement (no double-application anywhere), the
+       combination engine (grid + exact-pairs, founding-layer selection, gap/overlap
+       handling, the 400-case cap).
+     - **Out-of-scope note (not fixed here, flagged for a future phase):** the identical
+       root-cause bug also exists in `foundation_design_suite.py`'s shallow-foundation
+       module and `pile_calculator.py`'s pile capacity calculation, both of which call the
+       same two (now-optionally-fixed) helper functions without passing a water table --
+       neither was touched, per "do not modify unrelated modules."
+     - **Marked REQUIRES ENGINEERING REVIEW (not PASS/FAIL):** the Fox (1948) depth-
+       correction curve-fit and the IS:8009 Fig-9 granular-settlement chart constant
+       (0.1385) are both digitized from published charts rather than closed-form
+       equations -- could not be independently re-derived without the original chart
+       figures. Recommend a human spot-check against original published charts if
+       available.
+     - **New tests:** `backend/tests/test_batch_water_table_buoyancy.py`, 9 tests, all
+       passing -- unit tests for both fixed helper functions (no-water-table unchanged,
+       water-table-below-footing unchanged/matches the existing fixture's own regime,
+       water-table-above-footing applies buoyancy correctly, fully-submerged edge case),
+       an independent hand-verified benchmark reproducing the 29.1% Qns finding, and two
+       `run_batch_matrix()` end-to-end tests (high vs low water table ordering; exact
+       existing-fixture regime unchanged).
+     - **Full regression:** every existing test file in `backend/tests/` (~16 files,
+       ~230 tests) re-run and still passing -- zero regressions. (Sandbox note: no network
+       here, so `pytest` itself isn't installed; all tests -- existing and new -- were run
+       through a minimal local pytest-compatible shim implementing only
+       `pytest.raises`/`pytest.mark.parametrize`, exercising the identical test functions
+       and assertions. Raahi should run the real `pytest` once after deploying, as final
+       confirmation.)
+     - **Commit hash:** pending -- not yet pushed.
+
+---
+
 ## How to give Raahi an update (workflow reminder for whoever's helping)
 
 1. Make code changes in your own sandbox, verify with `python3 -m py_compile` (backend,
