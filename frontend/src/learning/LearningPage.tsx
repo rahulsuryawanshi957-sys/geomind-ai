@@ -32,7 +32,7 @@ export default function LearningPage() {
 
   return (
     <div className="p-4 md:p-8 max-w-3xl mx-auto space-y-4">
-      {world && <Link className="text-sm underline text-slate-400" to={lesson ? `/learning/${world.id}` : '/learning'}>Back</Link>}
+      {world && <Link className="text-sm underline text-slate-400" to={lesson ? `/learning/${world.id}` : '/learning/reference'}>Back</Link>}
       <h1 className="text-2xl font-display font-semibold text-slate-50">{lesson?.title ?? world?.name ?? 'RaahiGeo Learning'}</h1>
       {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
 

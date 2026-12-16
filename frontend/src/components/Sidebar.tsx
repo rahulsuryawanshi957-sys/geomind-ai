@@ -19,7 +19,7 @@ export const NAV_SECTIONS: { label: string | null; items: NavItem[] }[] = [
     items: [
       { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
       { to: '/projects', label: 'Projects', icon: FolderKanban },
-      { to: '/learning', label: 'Learning', icon: GraduationCap },
+      { to: '/learning', label: 'Virtual World', icon: GraduationCap },
     ],
   },
   {

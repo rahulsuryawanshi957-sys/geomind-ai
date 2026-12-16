@@ -7743,3 +7743,5 @@ scoped).
 New learning module inside this app. See PROJECT_CONTROL/MASTER_PROJECT_STATUS.md. Level 0 done on the code side; branch `learning` push pending. 16 Dec 2026 backend outage cause: Supabase project had paused.
 
 16 Dec 2026: RaahiGeoLearning Level 1 implemented on `learning` (Learning menu, 16 worlds, Effective stress lesson, progress table). Build and live check pending.
+
+16 Dec 2026: Vision changed to a Virtual Geotechnical World. Workspace (metro RG-METRO-001 alignment) implemented on branch `virtual-world`; build and owner approval pending.

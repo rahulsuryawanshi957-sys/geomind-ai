@@ -1,2 +1,2 @@
 # Current task
-Build check in Termux, merge `learning` to `main`, check live. Then Level 2.
+Build-check `virtual-world` in Termux; owner approves merge. Then Level 2.

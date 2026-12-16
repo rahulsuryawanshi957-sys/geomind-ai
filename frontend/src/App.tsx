@@ -39,6 +39,7 @@ import GroundImprovement from './pages/GroundImprovement'
 import RockSocketPile from './pages/RockSocketPile'
 import WellFoundation from './pages/WellFoundation'
 
+const Workspace = lazy(() => import('./learning/world/Workspace'))
 const LearningPage = lazy(() => import('./learning/LearningPage'))
 
 export default function App() {
@@ -84,7 +85,8 @@ export default function App() {
         <main className="flex-1 min-w-0 pt-14 pb-16 md:pt-0 md:pb-0">
           <Routes>
             <Route path="/" element={<Dashboard />} />
-            {['/learning', '/learning/:worldId', '/learning/:worldId/:lessonId'].map((path) => (
+            <Route path="/learning" element={<Suspense fallback={<p className="p-6 text-slate-400">Loading workspace...</p>}><Workspace /></Suspense>} />
+            {['/learning/:worldId', '/learning/:worldId/:lessonId'].map((path) => (
               <Route key={path} path={path} element={<Suspense fallback={<p className="p-6 text-slate-400">Loading lessons...</p>}><LearningPage /></Suspense>} />
             ))}
             <Route path="/chat" element={<Chat />} />
