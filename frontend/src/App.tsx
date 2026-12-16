@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { HashRouter, Routes, Route } from 'react-router-dom'
 import { Loader2 } from 'lucide-react'
 import Sidebar from './components/Sidebar'
@@ -38,6 +38,8 @@ import RaftFoundation from './pages/planned/RaftFoundation'
 import GroundImprovement from './pages/GroundImprovement'
 import RockSocketPile from './pages/RockSocketPile'
 import WellFoundation from './pages/WellFoundation'
+
+const LearningPage = lazy(() => import('./learning/LearningPage'))
 
 export default function App() {
   const [dark, setDark] = useState<boolean>(() => {
@@ -82,6 +84,9 @@ export default function App() {
         <main className="flex-1 min-w-0 pt-14 pb-16 md:pt-0 md:pb-0">
           <Routes>
             <Route path="/" element={<Dashboard />} />
+            {['/learning', '/learning/:worldId', '/learning/:worldId/:lessonId'].map((path) => (
+              <Route key={path} path={path} element={<Suspense fallback={<p className="p-6 text-slate-400">Loading lessons...</p>}><LearningPage /></Suspense>} />
+            ))}
             <Route path="/chat" element={<Chat />} />
             <Route path="/projects" element={<Projects />} />
             <Route path="/projects/:id" element={<ProjectDashboard />} />

@@ -1,4 +1,4 @@
 # Handover
-1. Ask for a fresh ZIP of the `learning` branch.
-2. Confirm the branch exists, then start Level 1 step 1.
-3. Explain in Hinglish with copy-paste Termux commands; update PROJECT_STATUS.md.
+1. Confirm build result and live check of #/learning (progress survives re-login, mobile layout).
+2. Then Level 2: generic lesson data format (the pilot is a hand-written component), concept links, glossary, quizzes, search.
+3. Hinglish, copy-paste Termux commands, update PROJECT_STATUS.md.

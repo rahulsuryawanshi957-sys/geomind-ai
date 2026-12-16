@@ -1,10 +1,10 @@
 # Module Completion Matrix
 | Module | State |
 |---|---|
-| Level 0 foundation | IMPLEMENTED (branch push pending) |
-| Learning section | NOT_STARTED |
+| Level 0 foundation | DEPLOYED not applicable; complete (branch pushed) |
+| Learning section | IMPLEMENTED |
 | Learning engine | NOT_STARTED |
-| World 1: Fundamentals | NOT_STARTED |
+| World 1: Fundamentals | IN_PROGRESS (1 lesson: Effective stress) |
 | World 2: Engineering Geology | NOT_STARTED |
 | World 3: Site Investigation | NOT_STARTED |
 | World 4: Field Testing | NOT_STARTED |

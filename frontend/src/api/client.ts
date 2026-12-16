@@ -85,6 +85,10 @@ async function* streamRequest(path: string, options: RequestInit = {}): AsyncGen
 }
 
 export const api = {
+  learningProgress: () => request<{ completed: string[] }>('/api/learning/progress'),
+  setLearningProgress: (lessonId: string, completed: boolean) =>
+    request<{ completed: string[] }>(`/api/learning/progress/${lessonId}`, { method: 'PUT', body: JSON.stringify({ completed }) }),
+
   chat: (payload: {
     conversation_id?: string | null
     question: string

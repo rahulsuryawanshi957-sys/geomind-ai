@@ -251,3 +251,10 @@ class CalcConfiguration(Base):
     # for NEW calculations, but past results that already reference this configuration_id are
     # completely unaffected -- see resolve_configuration()'s docstring on why archiving is always safe.
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class LearningProgress(Base):
+    """RaahiGeoLearning: one row per completed lesson (single shared login)."""
+    __tablename__ = "learning_progress"
+    lesson_id = Column(String, primary_key=True)
+    completed_at = Column(DateTime, default=datetime.datetime.utcnow)
