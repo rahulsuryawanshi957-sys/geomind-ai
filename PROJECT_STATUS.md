@@ -7747,3 +7747,5 @@ New learning module inside this app. See PROJECT_CONTROL/MASTER_PROJECT_STATUS.m
 16 Dec 2026: Vision changed to a Virtual Geotechnical World. Workspace (metro RG-METRO-001 alignment) implemented on branch `virtual-world`; build and owner approval pending.
 
 16 Dec 2026: 3D metro view added to Virtual World on branch `metro-3d`; build and owner approval pending.
+
+16 Dec 2026: Level 2 (editable metro project, data-driven 3D) on branch `level2`; build and owner approval pending.

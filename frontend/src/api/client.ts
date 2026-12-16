@@ -85,6 +85,9 @@ async function* streamRequest(path: string, options: RequestInit = {}): AsyncGen
 }
 
 export const api = {
+  learningProject: (id: string) => request<{ data: unknown }>(`/api/learning/project/${id}`),
+  saveLearningProject: (id: string, body: unknown) =>
+    request<{ data: unknown }>(`/api/learning/project/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   learningProgress: () => request<{ completed: string[] }>('/api/learning/progress'),
   setLearningProgress: (lessonId: string, completed: boolean) =>
     request<{ completed: string[] }>(`/api/learning/progress/${lessonId}`, { method: 'PUT', body: JSON.stringify({ completed }) }),

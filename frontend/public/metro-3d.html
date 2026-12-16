@@ -33,7 +33,11 @@ const box=(w,h,d,c,x,y,z,o,g)=>add(new T.BoxGeometry(w,h,d),c,x,y,z,o,g);
 const cyl=(rad,h,c,x,y,z,g)=>add(new T.CylinderGeometry(rad,rad,h,16),c,x,y,z,1,g);
 
 scene.scale.y=.42;
-const ground=x=>1.2*Math.sin(x/8)*Math.min(1,x/15)+4*Math.exp(-((x-80)**2)/150)-2.2*Math.exp(-((x-36)**2)/10);
+let SEG=[['Depot','surface',900],['Ramp','surface',1100],['Viaduct','elevated',350],['Elevated station','elevated',300],['Viaduct','elevated',650],['River crossing','river',600],['Descent','elevated',1100],['Cut-and-cover','underground',800],['Underground station','underground',400],['Tunnel','underground',1400],['Mixed-ground tunnel','underground',1100],['Tunnel','underground',1300]];
+try{const q=JSON.parse(decodeURIComponent(location.hash.slice(1)));if(q.length)SEG=q}catch(err){}
+const L=SEG.reduce((t,s)=>t+s[2],0);let run=0;const S=SEG.map(([name,kind,len])=>{const a=run/L*100;run+=len;return{name,kind,a,b:run/L*100}});
+const rv=S.find(s=>s.kind==='river'),R=rv?(rv.a+rv.b)/2:-99,km=x=>(x*L/1e5).toFixed(1);
+const ground=x=>1.2*Math.sin(x/8)*Math.min(1,x/15)+4*Math.exp(-((x-80)**2)/150)-2.2*Math.exp(-((x-R)**2)/10);
 const names=['Fill','Soft clay','Sand','Weathered rock','Hard rock'];
 const cols=[0x9c7a54,0x6f7f6a,0xd9b86c,0x8d7b74,0x555b66];
 const bottom=[x=>-2-Math.sin(x/9),x=>-7-4*Math.exp(-((x-42)**2)/300),x=>-14+3*Math.sin(x/17),x=>-20+x/16,x=>-28];
@@ -45,31 +49,30 @@ const hidden=slab(ground,bottom[4],0x7b8490);real.visible=false;scene.add(real,h
 const water=box(100,.25,14,0x1e90ff,50,-3.5,-6.9,.55);water.visible=false;
 
 scene.add(slab(x=>ground(x)+.35,ground,0x5e8c4a));
-const P=[[0,1],[9,1],[20,7],[40,7],[58,-11],[62,-11],[76,-15],[87,-16],[100,-13]];
-const lin=x=>{let i=1;while(i<P.length-1&&x>P[i][0])i++;const [a,b]=P[i-1],[c,d]=P[i];return b+(d-b)*Math.max(0,Math.min(1,(x-a)/(c-a)))};
+const LV={surface:1,elevated:7,river:7,underground:-11},P=[];S.forEach(s=>{const w=(s.b-s.a)/4;P.push([s.a+w,LV[s.kind]],[s.b-w,LV[s.kind]])});P.unshift([0,P[0][1]]);P.push([100,P[P.length-1][1]]);
+const lin=x=>{let i=1;while(i<P.length-1&&x>P[i][0])i++;const [a,b]=P[i-1],[c,d]=P[i];return b+(d-b)*Math.max(0,Math.min(1,(x-a)/(c-a||1)))};
 const railY=x=>{let t=0;for(let k=-20;k<=20;k++)t+=lin(x+k*.35);return t/41};
-const slope=x=>Math.atan(railY(x+.5)-railY(x-.5));
+const slope=x=>Math.atan(railY(x+.5)-railY(x-.5)),rel=x=>railY(x)-ground(x);
 function ribbon(x0,x1,up,low,z,depth,c,o=1){const sh=new T.Shape(),n=Math.ceil((x1-x0)*4),at=i=>x0+(x1-x0)*i/n;
  sh.moveTo(x0-50,up(x0));for(let i=1;i<=n;i++)sh.lineTo(at(i)-50,up(at(i)));for(let i=n;i>=0;i--)sh.lineTo(at(i)-50,low(at(i)));
  const m=new T.Mesh(new T.ExtrudeGeometry(sh,{depth,bevelEnabled:false}),mat(c,o));m.position.z=z-depth/2;scene.add(m)}
-box(6,.3,20,0x2f86c9,36,ground(36)+.9,-4,.85);
+scene.add(slab(x=>ground(x)+.35,ground,0x5e8c4a));
+S.filter(s=>s.kind==='river').forEach(s=>{const c=(s.a+s.b)/2;box(Math.min(8,s.b-s.a),.3,20,0x2f86c9,c,ground(c)+.9,-4,.85)});
 ribbon(0,100,x=>railY(x)+.3,x=>railY(x)-.3,3,3.6,0xd5d9dd);
-ribbon(0,50,x=>Math.max(ground(x),x<14?railY(x)-.3:Math.min(railY(x)-.3,ground(x)+(railY(x)-ground(x)<2.5?9:0))),ground,3,4,0xa98d66);
-[.8,5.2].forEach(z=>ribbon(50,58,x=>ground(x),x=>Math.min(ground(x),railY(x)-1),z,.4,0xbfc4ca,.6));
-const path=[];for(let x=62;x<=100;x+=1)path.push(new T.Vector3(x-50,railY(x)+1.4,3));
-scene.add(new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3(path),160,2.5,24,false),mat(0xaab4c0,.3)));
-for(let x=14;x<50;x+=4){const y=railY(x),g=ground(x),h=y-g;if(h<2.5)continue;cyl(.6,h,0xcfd3d8,x,g+h/2,3);box(3,.8,3,0xb9bec4,x,g-.3,3);[-.9,.9].forEach(d=>cyl(.3,12,0xe0e3e6,x+d,g-6.5,3))}
-box(8,1.6,6,0xa98d66,4.5,0,3);box(3,.5,6,0xf0b429,25,7.7,3);box(3,3,6,0xc7cbd1,25,9.5,3,.5);
-box(4,14,6,0xc7cbd1,60,-6.5,3,.4);
+ribbon(0,100,x=>rel(x)>.3&&rel(x)<2.5?railY(x)-.3:ground(x),ground,3,4,0xa98d66);
+[.8,5.2].forEach(z=>ribbon(0,100,ground,x=>rel(x)<0&&rel(x)>-8?railY(x)-1:ground(x),z,.4,0xbfc4ca,.6));
+for(let x=2;x<99;x+=4){const h=rel(x),g=ground(x);if(h<2.5)continue;cyl(.6,h,0xcfd3d8,x,g+h/2,3);box(3,.8,3,0xb9bec4,x,g-.3,3);[-.9,.9].forEach(d=>cyl(.3,12,0xe0e3e6,x+d,g-6.5,3))}
+let path=[];for(let x=0;x<=101;x++){if(x<=100&&rel(x)<=-8)path.push(new T.Vector3(x-50,railY(x)+1.4,3));else{if(path.length>1)scene.add(new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3(path),path.length*4,2.5,24,false),mat(0xaab4c0,.3)));path=[]}}
+S.filter(s=>/station/i.test(s.name)).forEach(s=>{const c=(s.a+s.b)/2,y=railY(c),g=ground(c);if(y<g)box(4,g-y+3,6,0xc7cbd1,c,(g+y-3)/2,3,.4);else box(3,3,6,0xc7cbd1,c,y+2,3,.5)});
 const cars=[0,1,2].map(()=>{const g=new T.Group();scene.add(g);box(3,2.4,2.4,0xf2f4f6,50,0,3,1,g);box(2.4,.8,2.5,0xe8720c,50,.4,3,1,g);return g});
-const zone=x=>x<9?'Depot, at grade':x<20?'Gentle climb (ramp)':x<33?'Elevated viaduct':x<39?'River crossing':x<50?'Gradual descent':x<58?'Cut-and-cover':x<62?'Underground station':x<76?'Tunnel':x<87?'Mixed-ground tunnel':'Tunnel under the hill';
+const zone=x=>(S.find(s=>x<s.b)||S[S.length-1]).name;
 let follow=false;
 [[20,6],[29,9],[67,5],[80,8],[93,7]].forEach(([x,h],i)=>box(4,h,4,[0xd8c3a5,0xa9bcd0,0xc9a9a6][i%3],x,ground(x)+h/2,-9));
 
 const marker=cyl(.25,12,0xe8720c,20,6,.6);
 let logs=0;
-$('s').oninput=()=>{const x=+$('s').value;marker.position.x=x-50;$('where').textContent='Location: CH '+(x/10).toFixed(1)+' km'};$('s').oninput();
-$('drill').onclick=()=>{const x=+$('s').value;let h='<b>Borehole '+(++logs)+', CH '+(x/10).toFixed(1)+' km</b>';
+$('s').oninput=()=>{const x=+$('s').value;marker.position.x=x-50;$('where').textContent='Location: CH '+km(x)+' km'};$('s').oninput();
+$('drill').onclick=()=>{const x=+$('s').value;let h='<b>Borehole '+(++logs)+', CH '+km(x)+' km</b>';
  const G=ground(x);names.forEach((n,i)=>{const a=top(i,x),b=bottom[i](x);cyl(.8,a-b,cols[i],x,(a+b)/2,.9);
  h+='<div><i style="background:#'+cols[i].toString(16).padStart(6,'0')+'"></i>'+(G-a).toFixed(1)+' to '+(G-b).toFixed(1)+' m: '+n+'</div>'});
  $('log').innerHTML=h+'<div>Water table: '+(G+3.5).toFixed(1)+' m</div>'};
@@ -92,7 +95,7 @@ el.onwheel=ev=>{ev.preventDefault();zoom(ev.deltaY>0?1.1:.9)};
 const still=matchMedia('(prefers-reduced-motion:reduce)').matches;
 (function loop(t){const head=still?+$('s').value:((t||0)/220)%100;
  cars.forEach((g,i)=>{const x=Math.max(1.5,head-i*3.3);g.position.set(x-50,railY(x)+1.3,0);g.children.forEach(c=>c.position.x=0);g.rotation.z=slope(x)});
- const name='Train: CH '+(head/10).toFixed(1)+' km, '+zone(head);if($('now').textContent!==name)$('now').textContent=name;
+ const name='Train: CH '+km(head)+' km, '+zone(head);if($('now').textContent!==name)$('now').textContent=name;
  const tx=follow?head-50:0,ty=(follow?railY(head):-6)*.42,R=follow?near:d;
  cam.position.set(tx+R*Math.cos(e)*Math.sin(a),ty+R*Math.sin(e),R*Math.cos(e)*Math.cos(a));cam.lookAt(tx,ty,0);
  r.render(scene,cam);requestAnimationFrame(loop)})();

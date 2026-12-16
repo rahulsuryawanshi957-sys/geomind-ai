@@ -258,3 +258,11 @@ class LearningProgress(Base):
     __tablename__ = "learning_progress"
     lesson_id = Column(String, primary_key=True)
     completed_at = Column(DateTime, default=datetime.datetime.utcnow)
+
+
+class LearningProject(Base):
+    """Virtual World project, stored as JSON. Fictional training data only."""
+    __tablename__ = "learning_projects"
+    id = Column(String, primary_key=True)
+    data = Column(Text, nullable=False)
+    updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
