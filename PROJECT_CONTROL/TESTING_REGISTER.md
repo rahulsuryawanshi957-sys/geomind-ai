@@ -1,0 +1,6 @@
+# Testing
+- Level 0: documents only; no app code changed, so no tests were run.
+- Before any merge: `cd frontend && npm install && npm run build`; `cd backend && pytest`.
+## Risks
+- No preview environment: Render deploys `main` only, and the database is shared with production.
+- `npm run build` in Termux is not yet tried.

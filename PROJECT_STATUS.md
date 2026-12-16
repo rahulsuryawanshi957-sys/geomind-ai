@@ -7738,3 +7738,6 @@ scoped).
    have happened before and are hard to debug after the fact.
 5. Any new required environment variables → tell them exactly which Render service's
    Environment tab to add them in, and that it triggers an automatic redeploy.
+
+## RaahiGeoLearning (started 16 Dec 2026)
+New learning module inside this app. See PROJECT_CONTROL/MASTER_PROJECT_STATUS.md. Level 0 done on the code side; branch `learning` push pending. 16 Dec 2026 backend outage cause: Supabase project had paused.
