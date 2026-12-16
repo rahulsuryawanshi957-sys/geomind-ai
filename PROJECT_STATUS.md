@@ -7753,3 +7753,5 @@ New learning module inside this app. See PROJECT_CONTROL/MASTER_PROJECT_STATUS.m
 16 Dec 2026: Level 1 and Level 2 deployed; owner confirmed working.
 
 Level 3 (partial) on branch level3: geology zones, geophysics survey simulation. Pending: GPR, map, 2D ERT, link to 3D strata.
+
+Level 4 (partial) on branch level4: borehole planning, saved boreholes, simulated logs. Pending: other test scheduling, boreholes in 3D.

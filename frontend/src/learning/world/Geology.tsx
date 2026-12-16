@@ -4,7 +4,7 @@ import { useState } from 'react'
 type Layer = [name: string, thickness: number, vp: number, vs: number, ohm: number]
 type Zone = { to: number; name: string; desk: string; water: number; risks: string; layers: Layer[] }
 
-const ZONES: Zone[] = [
+export const ZONES: Zone[] = [
   { to: 0.18, name: 'A. Old lake deposits', desk: 'Flat low ground, former water body on old maps.', water: 1.5, risks: 'Consolidation and differential settlement; organic ground.',
     layers: [['Artificial fill', 2, 350, 160, 60], ['Peat and organic clay', 4, 900, 90, 15], ['Soft clay', 8, 1500, 130, 8], ['Stiff clay', 10, 1750, 280, 20], ['Weathered rock', 10, 2600, 550, 120]] },
   { to: 0.33, name: 'B. Residual and expansive soil', desk: 'Black surface soil, cracks in dry season, basalt mapped.', water: 6, risks: 'Swelling and shrinkage; variable rockhead.',

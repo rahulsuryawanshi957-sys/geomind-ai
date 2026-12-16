@@ -85,6 +85,9 @@ async function* streamRequest(path: string, options: RequestInit = {}): AsyncGen
 }
 
 export const api = {
+  boreholes: (id: string) => request<{ data: unknown }>(`/api/learning/boreholes/${id}`),
+  saveBoreholes: (id: string, body: unknown) =>
+    request<{ data: unknown }>(`/api/learning/boreholes/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   learningProject: (id: string) => request<{ data: unknown }>(`/api/learning/project/${id}`),
   saveLearningProject: (id: string, body: unknown) =>
     request<{ data: unknown }>(`/api/learning/project/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
