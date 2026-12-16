@@ -5,3 +5,5 @@ Done: read-only audit (App, nav, database, routers), control documents. Changed:
 Added `frontend/src/learning/`, `/api/learning`, `learning_progress` table, nav entry, pilot lesson. Not built or run.
 ## 3 (16 Dec 2026): Level 1 v2
 Audit: Level 1 v1 = lazy LearningPage, data.ts, EffectiveStress, /api/learning, learning_progress. All kept; world list moved to #/learning/reference. Added learning/world/ workspace. No backend change. Git history not inspected directly.
+## 4 (16 Dec 2026): 3D metro
+Added `frontend/public/metro-3d.html` (three.js r128 from CDN) in an iframe on the workspace; chainages in metro.ts aligned with it. Debt: the 3D page holds its own profile and fictional strata, not metro.ts; boreholes are not saved.

@@ -1,37 +1,26 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { project, stages, Segment } from './metro'
+import { project, stages } from './metro'
 
-const COLOR: Record<Segment['kind'], string> = { surface: '#a16207', elevated: '#7c3aed', river: '#0284c7', underground: '#475569' }
-const DECK: Record<Segment['kind'], number> = { surface: 62, elevated: 32, river: 32, underground: 98 }
 const ch = (m: number) => `CH ${Math.floor(m / 1000)}+${String(m % 1000).padStart(3, '0')}`
 
 export default function Workspace() {
   const length = Math.max(...project.segments.map((s) => s.to))
   const [at, setAt] = useState(0)
   const current = project.segments.find((s) => at >= s.from && at < s.to) ?? project.segments[project.segments.length - 1]
-  const x = (m: number) => (m / length) * 1000
 
   return (
     <div className="p-4 md:p-8 max-w-5xl mx-auto space-y-4">
       <header>
         <h1 className="text-2xl font-display font-semibold text-slate-50">{project.name}</h1>
-        <p className="text-sm text-slate-400">{project.id}. Fictional training data. Schematic, not to scale vertically.</p>
+        <p className="text-sm text-slate-400">{project.id}. Fictional training data. Heights are exaggerated.</p>
       </header>
 
+      <iframe title="3D metro model" src={`${import.meta.env.BASE_URL}metro-3d.html`} className="w-full h-[80vh] rounded-2xl border-0" />
+      <a className="underline text-sm text-slate-400" href={`${import.meta.env.BASE_URL}metro-3d.html`} target="_blank" rel="noreferrer">Open 3D model full screen</a>
+
       <div className="glass rounded-2xl p-3 space-y-2">
-        <div className="overflow-x-auto">
-          <svg viewBox="0 0 1000 130" className="min-w-[640px] w-full text-slate-400" role="img" aria-label="Metro alignment long section">
-            <path d="M0 65H1000" stroke="currentColor" strokeDasharray="6" />
-            {project.segments.map((s) => (
-              <g key={s.from} onClick={() => setAt(s.from)} className="cursor-pointer">
-                <rect x={x(s.from)} y="0" width={x(s.to - s.from)} height="130" fill={s === current ? COLOR[s.kind] : 'transparent'} opacity="0.15" />
-                <path d={`M${x(s.from) + 1} ${DECK[s.kind]}H${x(s.to) - 1}`} stroke={COLOR[s.kind]} strokeWidth="9" />
-              </g>
-            ))}
-            <path d={`M${x(at)} 0V130`} stroke="#f97316" strokeWidth="3" />
-          </svg>
-        </div>
+        <h2 className="text-sm text-slate-400">Inspect a section by chainage</h2>
         <label className="block text-sm text-slate-100">
           {ch(at)}
           <input type="range" min={0} max={length} step={50} value={at} onChange={(e) => setAt(Number(e.target.value))} className="w-full" />
