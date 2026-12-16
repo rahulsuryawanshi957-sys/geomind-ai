@@ -9,3 +9,4 @@
 - Level 1 v2: npm run build passed (16 Dec 2026). Merge approved by owner.
 - 3D metro view: npm run build passed. Merge approved by owner.
 - Level 2: npm run build passed. Merge approved by owner.
+- Level 3 partial: npm run build passed. Merge approved by owner.
