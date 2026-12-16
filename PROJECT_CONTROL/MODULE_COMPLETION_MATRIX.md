@@ -1,9 +1,9 @@
 # Module matrix
 | Module | State |
 |---|---|
-| Virtual World workspace (L1) | IMPLEMENTED |
+| Virtual World workspace (L1) | DEPLOYED |
 | Effective stress reference lesson | IMPLEMENTED (on main; live check not confirmed) |
-| Level 2 | NOT_STARTED |
+| Level 2 | DEPLOYED |
 | Level 3 | NOT_STARTED |
 | Level 4 | NOT_STARTED |
 | Level 5 | NOT_STARTED |

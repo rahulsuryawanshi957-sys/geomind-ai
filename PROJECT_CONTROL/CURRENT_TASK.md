@@ -1,2 +1,2 @@
 # Current task
-Build-check branch `level2`, owner approval, merge, live check of save and reload. Then Level 3.
+Level 3: geology zones and geophysics. Levels 1-2 deployed and confirmed by owner.
