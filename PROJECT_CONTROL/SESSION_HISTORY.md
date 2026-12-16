@@ -9,3 +9,4 @@ Audit: Level 1 v1 = lazy LearningPage, data.ts, EffectiveStress, /api/learning, 
 Added `frontend/public/metro-3d.html` (three.js r128 from CDN) in an iframe on the workspace; chainages in metro.ts aligned with it. Debt: the 3D page holds its own profile and fictional strata, not metro.ts; boreholes are not saved.
 ## 5 (16 Dec 2026): Level 2
 Editable project (name, sections, lengths) saved in `learning_projects`; 3D built from that data. Levels per section kind are nominal assumptions. Boreholes not saved.
+- Level 3 partial: IMPLEMENTED, build and live check pending.

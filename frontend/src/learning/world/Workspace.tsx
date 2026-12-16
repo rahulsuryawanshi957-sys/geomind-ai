@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../../api/client'
 import { project, stages } from './metro'
+import Geology from './Geology'
 
 type Kind = 'surface' | 'elevated' | 'river' | 'underground'
 type Section = { name: string; kind: Kind; length: number; asks: string[] }
@@ -87,6 +88,8 @@ export default function Workspace() {
       </details>
       {message && <p role="status" className="text-sm text-slate-300">{message}</p>}
 
+      {saved && <Geology length={saved.segments.reduce((t, s) => t + s.length, 0)} />}
+
       <section className="space-y-2">
         <h2 className="font-semibold text-slate-50">Sections and investigation questions</h2>
         {saved?.segments.map((s, i) => {
@@ -100,7 +103,7 @@ export default function Workspace() {
         })}
       </section>
 
-      <p className="text-xs text-slate-400">Next stages, not built yet: {stages.slice(2).map(([v]) => v).join(', ')}.</p>
+      <p className="text-xs text-slate-400">Next stages, not built yet: {stages.slice(3).map(([v]) => v).join(', ')}.</p>
       <div className="flex gap-4 text-sm">
         <Link className="underline text-slate-400" to="/learning/1/effective-stress">Effective stress</Link>
         <Link className="underline text-slate-400" to="/learning/reference">Reference library</Link>
