@@ -6,3 +6,4 @@
 - `npm run build` in Termux is not yet tried.
 - Level 1: Python compile and TypeScript syntax check only. `npm run build`, pytest and live checks pending.
 - Level 1: npm run build passed in Termux (16 Dec 2026). pytest not run.
+- Level 1 v2: npm run build passed (16 Dec 2026). Merge approved by owner.
