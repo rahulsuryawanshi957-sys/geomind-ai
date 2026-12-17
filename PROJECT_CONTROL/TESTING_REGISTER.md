@@ -11,3 +11,4 @@
 - Level 2: npm run build passed. Merge approved by owner.
 - Level 3 partial: npm run build passed. Merge approved by owner.
 - Level 4 partial: npm run build passed. Merge approved by owner.
+- 3D borehole and SPT: npm run build passed. Merge approved by owner.
