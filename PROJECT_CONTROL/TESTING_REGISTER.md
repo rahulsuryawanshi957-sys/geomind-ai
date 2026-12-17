@@ -10,3 +10,4 @@
 - 3D metro view: npm run build passed. Merge approved by owner.
 - Level 2: npm run build passed. Merge approved by owner.
 - Level 3 partial: npm run build passed. Merge approved by owner.
+- Level 4 partial: npm run build passed. Merge approved by owner.
