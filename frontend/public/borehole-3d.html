@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RaahiGeo Borehole 3D</title>
+<meta name="claude:search" content="An animated 3D borehole. A rotary rig drills soil and rock, takes SPT and undisturbed samples, cores rock and fills a borehole log with recovery and RQD.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#cfe4f3;--fg:#14212e;--card:#fff;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#16273a;--fg:#e8eef4;--card:#182636;color-scheme:dark}}
+html,body{height:100%;margin:0}body{background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif;display:flex;flex-direction:column}
+#v{height:52%;touch-action:none}canvas{display:block}#p{flex:1;min-height:0;overflow:auto;background:var(--card);padding:10px 14px}
+button,select,input{font:inherit}button{padding:8px 13px;border:0;border-radius:8px;background:#e8720c;color:#fff;margin:3px 4px 3px 0}button:disabled{opacity:.5}
+td{padding:2px 10px 2px 0}summary{font-weight:600;margin:8px 0}
+</style></head><body>
+<div id="v"></div><div id="p">
+<button id="go">Play</button><button id="nx">Next step</button><button id="sp">Speed 1×</button><button id="zi" aria-label="Zoom in">Zoom +</button><button id="zo" aria-label="Zoom out">Zoom −</button>
+<div id="st" aria-live="polite"><b>Borehole BH-1, 15 m.</b> Press Play. Fictional, simulated data.</div>
+<details open><summary>Borehole log</summary><div id="log"></div></details>
+<p>Practice sequence only. Intervals and depth are decided for each project. See IS 1892 (investigation) and IS 2131 (SPT); check current editions.</p></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const T=window.THREE,$=i=>document.getElementById(i),view=$('v');
+if(!T)view.textContent='3D did not load. Check your internet and reopen.';else{
+const sc=new T.Scene(),cam=new T.PerspectiveCamera(42,1,.1,300),r=new T.WebGLRenderer({antialias:true,alpha:true});
+r.setPixelRatio(Math.min(devicePixelRatio,2));view.appendChild(r.domElement);
+sc.add(new T.HemisphereLight(0xffffff,0x554433,.85));const sun=new T.DirectionalLight(0xffffff,.65);sun.position.set(8,14,9);sc.add(sun);
+r.shadowMap.enabled=true;sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);Object.assign(sun.shadow.camera,{left:-10,right:10,top:10,bottom:-10});
+function grain(c,n){const k=document.createElement('canvas');k.width=k.height=256;const g=k.getContext('2d'),h='#'+c.toString(16).padStart(6,'0');g.fillStyle=h;g.fillRect(0,0,256,256);
+ for(let i=0;i<2600;i++){g.fillStyle=Math.random()<.5?'rgba(0,0,0,.22)':'rgba(255,245,220,.2)';g.beginPath();g.arc(Math.random()*256,Math.random()*256,Math.random()*n+.4,0,7);g.fill()}
+ const t=new T.CanvasTexture(k);t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(4,1.5);return t}
+function mesh(g,c,x,y,z,p=sc,o=1){const m=new T.Mesh(g,new T.MeshLambertMaterial({color:c,transparent:o<1,opacity:o}));m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;p.add(m);return m}
+const box=(w,h,d,c,x,y,z,p,o)=>mesh(new T.BoxGeometry(w,h,d),c,x,y,z,p,o),cyl=(a,h,c,x,y,z,p,o)=>mesh(new T.CylinderGeometry(a,a,h,14),c,x,y,z,p,o);
+function bar(a,b,rad,c){const A=new T.Vector3(...a),B=new T.Vector3(...b),d=B.clone().sub(A),m=cyl(rad,d.length(),c,0,0,0);m.position.copy(A).add(B).multiplyScalar(.5);m.quaternion.setFromUnitVectors(new T.Vector3(0,1,0),d.normalize());return m}
+
+[[0,1.5,0x8a6a48,'Fill'],[1.5,5,0x7d8466,'Clay'],[5,9,0xd2ad62,'Sand'],[9,10.5,0x9a8578,'Weathered rock'],[10.5,16,0x5b606b,'Basalt']].forEach(([a,b,c],i)=>{const m=box(14,b-a,5,c,0,-(a+b)/2,-2.5);m.material.map=grain(c,[2,1.5,2.5,5,3][i]);m.material.color.set(0xffffff)});
+box(14,.06,5,0x8d7a55,0,.03,-2.5);box(14,.06,.05,0x1e90ff,0,-2,.03);
+const hole=cyl(.22,1,0x1d1711,0,0,.02),casing=cyl(.27,1,0x8a949c,0,0,.02,sc,.4);
+[-.55,.55].forEach(x=>box(.14,7,.14,0xd23b2a,x,3.5,-.35));box(1.3,.15,.2,0xd23b2a,0,7,-.35);
+box(2.6,.5,1.4,0xf0b429,2.2,.55,-1);[1.3,3.1].forEach(x=>cyl(.32,1.6,0x222222,x,.32,-1).rotation.x=Math.PI/2);box(.8,.8,1,0xf0b429,2.9,1.2,-1);
+const head=box(1.1,.6,.6,0x2f6f9e,0,5,0);
+const rod=cyl(.06,1,0xaab2ba,0,0,.3),tool=new T.Group();sc.add(tool);
+const part=(r1,r2,h,c)=>mesh(new T.CylinderGeometry(r1,r2,h,10),c,0,h/2,.3,tool);
+const tools={drill:part(.2,.04,.45,0xc0392b),spt:part(.13,.13,.6,0x454d55),uds:part(.14,.14,.9,0xd9dee3),core:part(.17,.17,1.5,0x3d5a80)};
+box(.5,.03,.06,0xffffff,0,.6,.19,tools.drill);
+const ham=cyl(.3,.5,0x2f3e4e,0,0,.3);
+const water=[...Array(16)].map((_,i)=>mesh(new T.SphereGeometry(.05,6,5),0x3aa0e8,0,0,.3));
+function man(x,z,vest){const g=new T.Group();g.position.set(x,0,z);sc.add(g);[-.13,.13].forEach(d=>cyl(.1,.75,0x26384d,d,.38,0,g));box(.5,.65,.28,vest,0,1.08,0,g);mesh(new T.SphereGeometry(.18,14,12),0xc68e6a,0,1.6,0,g);mesh(new T.SphereGeometry(.21,14,8,0,6.3,0,1.5),0xffd21f,0,1.65,0,g);const arm=box(.13,.6,.13,vest,0,1.15,.2,g);arm.rotation.x=-.9;return{g,arm}}
+for(let y=0;y<7;y+=.7)[-1,1].forEach(k=>bar([-.55*k,y,-.35],[.55*k,y+.7,-.35],.025,0xd23b2a));
+bar([.55,6.8,-.35],[3.2,1.4,-1],.05,0x555b60);
+box(1,1.1,1.3,0xf0b429,4.2,1.25,-1);box(.06,.5,1,0x9fd3f0,4.72,1.45,-1);[1.3,3.1,4.2].forEach(x=>{const h=cyl(.17,1.66,0xb9bec4,x,.32,-1);h.rotation.x=Math.PI/2});
+[.7,3.6].forEach(x=>[-.3,-1.7].forEach(z=>{cyl(.05,.5,0x444444,x,.25,z);box(.35,.06,.35,0x444444,x,.05,z)}));
+box(1.5,.35,1.2,0x6b747c,-1.6,.18,-2.6);box(1.35,.05,1.05,0x8a7356,-1.6,.37,-2.6);
+[[[-1.6,.4,-2.6],[-.9,1.6,-2]],[[-.9,1.6,-2],[0,5.3,-.1]]].forEach(([a,b])=>bar(a,b,.06,0x222222));
+mesh(new T.ConeGeometry(.6,.55,9),0x8a6a48,1.2,.3,-2.6);mesh(new T.ConeGeometry(.35,.3,7),0x9a8578,1.9,.18,-2.3);
+for(let x=-6.6;x<=6.6;x+=1.1){cyl(.04,.9,0xdddddd,x,.45,-4.7);box(1.1,.16,.04,(Math.round(x/1.1)%2)?0xd23b2a:0xffffff,x,.75,-4.7)}
+[-5.8,-3.6,3.4,5.9].forEach((x,n)=>{cyl(.14,1.4,0x6b4a2a,x,.7,-4);[0,1,2].forEach(k=>mesh(new T.DodecahedronGeometry(.75-k*.15),[0x3f7a3a,0x4d8c42,0x5a9a48][(n+k)%3],x+(k-1)*.2,1.7+k*.45,-4))});
+sc.fog=new T.Fog(0xbfd9ea,45,90);view.style.background='linear-gradient(#7fb4dd,#dcecf5)';r.toneMapping=T.ACESFilmicToneMapping;r.toneMappingExposure=1.15;
+const driller=man(1,-.5,0xff7a1a),helper=man(-1.4,-.4,0xff7a1a),geo=man(-3.2,-.6,0x8fd14f);box(.5,.35,.05,0xffffff,0,1.2,.5,geo.g);
+[driller,helper,geo].forEach(q=>{[-.13,.13].forEach(x=>box(.2,.14,.34,0x2b1d12,x,.07,.05,q.g));box(.52,.08,.3,0xeef23a,0,1.02,0,q.g);box(.52,.08,.3,0x222222,0,.76,0,q.g);const b=box(.13,.6,.13,0x26384d,.33,1.08,0,q.g);b.rotation.z=.15;const c=box(.13,.6,.13,0x26384d,-.33,1.08,0,q.g);c.rotation.z=-.15});
+box(2,.7,.8,0x8b5a2b,-5.2,.35,-.7);box(1.7,.12,1,0x6b4a2a,4.9,.1,-.5);
+let au,hit=9;function clank(){if(!au)return;const t=au.currentTime;[180,1240].forEach((f,i)=>{const o=au.createOscillator(),g=au.createGain();o.type=i?'triangle':'square';o.frequency.setValueAtTime(f,t);g.gain.setValueAtTime(i?.08:.12,t);g.gain.exponentialRampToValueAtTime(.001,t+.18);o.connect(g).connect(au.destination);o.start(t);o.stop(t+.2)})}
+const R=[[90,60,210,80,130,70,240,50],[260,180,90,320,140,110,60],[420,350,90,280,220]];
+const STEPS=[{k:'note',z:0,t:'<b>Setting up.</b> Location marked, utilities checked, rig levelled.'}];
+const drill=(z,t)=>STEPS.push({k:'drill',z,t:t||'<b>Drilling to '+z+' m.</b> Cuttings are washed up; casing supports loose ground.'});
+const spt=(z,b,soil,why)=>STEPS.push({k:'spt',z,b,soil,t:'<b>SPT at '+z+' m.</b> '+why});
+drill(1.5);spt(1.5,[2,3,4],'Fill: silty soil with gravel','Disturbed sample goes into a jar.');
+drill(3);STEPS.push({k:'uds',z:3,t:'<b>UDS at 3 m.</b> A thin tube is pushed into clay, then both ends are waxed to keep natural moisture.'});
+STEPS.push({k:'note',z:3,t:'<b>Groundwater at 2 m.</b> Record it again next morning after it stabilises.'});
+drill(4.5);spt(4.5,[3,4,5],'Clay: grey, medium','Below the UDS to track consistency.');
+drill(6);spt(6,[5,8,10],'Sand: brown, medium dense','Strata changed, so test again.');
+drill(7.5);spt(7.5,[8,12,15],'Sand: medium dense','Keep water in the hole above groundwater to avoid loosening the sand.');
+drill(9);spt(9,null,'Weathered rock','50 blows give only 90 mm: refusal. Time to core.');
+drill(10.5,'<b>Seating casing into weathered rock</b> before coring.');
+R.forEach((p,i)=>STEPS.push({k:'core',z:12+i*1.5,p,t:'<b>Core run '+(i+1)+': '+(10.5+i*1.5)+' to '+(12+i*1.5)+' m.</b> Diamond bit rotates; water cools it and lifts cuttings.'}));
+STEPS.push({k:'note',z:15,t:'<b>Borehole complete.</b> Install a piezometer or backfill as specified, and send samples to the laboratory.'});
+
+let solo=false,i=-1,p=1,playing=false,fast=1,depth=0,from=0,samples=0,rows=0;
+const DUR={drill:3,spt:6,uds:5,core:7,note:3};
+function next(){if(i>=STEPS.length-1)return false;if(i>=0&&p<1)done(STEPS[i]);i++;p=0;from=depth;$('st').innerHTML=STEPS[i].t;return true}
+function write(a,b){$('log').insertAdjacentHTML('beforeend','<div style="border-top:1px solid #8886;padding:4px 0"><b>'+a+'</b><br>'+b+'</div>')}
+function done(st){p=1;const z=st.z;
+ if(st.k==='drill')depth=z;
+ if(st.k==='spt'){const n=st.b?'blows '+st.b.join(', ')+'; N = '+(st.b[1]+st.b[2]):'refusal, 50 blows for 90 mm';write(z+' m SPT',st.soil+'; '+n);cyl(.13,.3,[0x8a6a48,0x7d8466,0xd2ad62][z<2?0:z<5?1:2],-6+samples++*.33,.85,-.7)}
+ if(st.k==='uds'){write('3.0 to 3.45 m UDS','Clay, grey. Tube sealed and labelled.');cyl(.1,.7,0xd9dee3,-6+samples++*.33,1.05,-.7)}
+ if(st.k==='core'){const sum=st.p.reduce((a,b)=>a+b,0),good=st.p.filter(v=>v>=100).reduce((a,b)=>a+b,0);let x=4.15;
+  st.p.forEach(v=>{const w=v/1000;cyl(.09,w-.015,v>=100?0x5b606b:0x8d8478,x+w/2,.26,-.8+rows*.3).rotation.z=Math.PI/2;x+=w});rows++;
+  write((z-1.5)+' to '+z+' m core','Basalt. Recovery = '+sum+'/1500 = '+Math.round(sum/15)+'%. RQD = '+good+'/1500 = '+Math.round(good/15)+'% (pieces 100 mm or longer).')}}
+function sound(){try{au=au||new (window.AudioContext||window.webkitAudioContext)();au.resume()}catch(err){}}
+$('go').onclick=()=>{sound();playing=!playing;solo=false;if(playing&&i<0)next();$('go').textContent=playing?'Pause':'Play'};
+$('nx').onclick=()=>{sound();solo=true;playing=false;$('go').textContent='Play';if(i<0||p>=1)next();else done(STEPS[i])};
+$('sp').onclick=()=>{fast=fast===1?3:1;$('sp').textContent='Speed '+fast+'×'};
+let a=.45,e=.18,d=27,ly=0;const pts=new Map(),el=r.domElement,zoom=k=>d=Math.max(5,Math.min(60,d*k));
+$('zi').onclick=()=>zoom(.8);$('zo').onclick=()=>zoom(1.25);
+el.onpointerdown=v=>{el.setPointerCapture(v.pointerId);pts.set(v.pointerId,v)};el.onpointerup=el.onpointercancel=v=>pts.delete(v.pointerId);
+el.onpointermove=v=>{const o=pts.get(v.pointerId);if(!o)return;if(pts.size===1){a-=(v.clientX-o.clientX)*.007;e=Math.max(-.1,Math.min(1.2,e+(v.clientY-o.clientY)*.005))}else{const q=[...pts.values()].find(p=>p.pointerId!==v.pointerId),gap=p=>Math.hypot(p.clientX-q.clientX,p.clientY-q.clientY);zoom(gap(o)/(gap(v)||1))}pts.set(v.pointerId,v)};
+const size=()=>{r.setSize(view.clientWidth,view.clientHeight);cam.aspect=view.clientWidth/view.clientHeight;cam.updateProjectionMatrix()};addEventListener('resize',size);size();
+let last=0,wait=0,beat=0,tip=.4,kind='drill',lift=0;(function loop(now=0){const dt=Math.min(.05,(now-last)/1000);last=now;
+ const st=STEPS[i];
+ if(st&&p<1&&(playing||solo)){lift=0;p=Math.min(1,p+dt*fast/DUR[st.k]);kind=st.k==='note'?'drill':st.k;
+  if(st.k==='drill'){depth=from+(st.z-from)*p;tip=-depth;tool.rotation.y+=dt*14;driller.arm.rotation.x=-.9+Math.sin(now/120)*.15}
+  else if(st.k==='core'){depth=from+(st.z-from)*Math.min(1,p/.75);tip=p<.75?-depth:-depth+(depth+1.5)*(p-.75)*4;tool.rotation.y+=dt*20}
+  else if(st.k==='note'){tip=1}
+  else{const down=Math.min(1,p/.25),up=Math.max(0,(p-.75)*4);tip=1-(1+st.z)*down+(1+st.z)*up;
+   if(p>.25&&p<.75){const q=(p-.25)*2;tip=-st.z-q*(st.k==='uds'?.45:st.b?.45:.09);
+    if(st.k==='spt'){const b=q*14,f=b%1;lift=f<.75?f:(1-f)*3;if(Math.floor(b)!==beat){beat=Math.floor(b);clank()}}}}
+  if(p>=1)done(st)}
+ else if(st&&playing){wait+=dt*fast;if(wait>1.2){wait=0;if(!next()){playing=false;$('go').textContent='Play'}}}
+ for(const k in tools)tools[k].visible=k===kind;
+ tool.position.y=tip;const top=Math.max(tip+1.8,1.5),low=tip+tools[kind].geometry.parameters.height;
+ rod.scale.y=Math.max(.1,top-low);rod.position.y=(top+low)/2;head.position.y=top+.3;
+ ham.visible=kind==='spt';ham.position.y=top+.9+lift*.7;
+ hole.scale.y=Math.max(.01,depth);hole.position.y=-depth/2;const c=Math.min(depth,10.5);casing.scale.y=c+.5;casing.position.y=(.5-c)/2;
+ water.forEach((w,n)=>{w.visible=kind==='core'&&p<.75||kind==='drill'&&st&&st.k==='drill'&&p<1;const q=(now/900+n/16)%1;w.position.set((n%2?.19:-.19),-depth*(1-q),.32)});
+ helper.arm.rotation.x=-.9+Math.sin(now/700)*.2;
+ ly+=((-depth*.6)-ly)*.04;
+ cam.position.set(d*Math.cos(e)*Math.sin(a),ly+1+d*Math.sin(e),d*Math.cos(e)*Math.cos(a));cam.lookAt(0,ly+1,0);r.render(sc,cam);requestAnimationFrame(loop)})();
+}
+</script></body></html>

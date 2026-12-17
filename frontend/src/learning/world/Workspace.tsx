@@ -4,6 +4,7 @@ import { api } from '../../api/client'
 import { project, stages } from './metro'
 import Geology from './Geology'
 import Boreholes from './Boreholes'
+import TestSimulations from './TestSimulations'
 
 type Kind = 'surface' | 'elevated' | 'river' | 'underground'
 type Section = { name: string; kind: Kind; length: number; asks: string[] }
@@ -88,6 +89,8 @@ export default function Workspace() {
         </div>
       </details>
       {message && <p role="status" className="text-sm text-slate-300">{message}</p>}
+
+      <TestSimulations />
 
       {saved && <Geology length={saved.segments.reduce((t, s) => t + s.length, 0)} />}
 

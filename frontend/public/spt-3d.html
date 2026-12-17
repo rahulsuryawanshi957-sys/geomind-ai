@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RaahiGeo SPT Field Test 3D</title>
+<meta name="claude:search" content="An animated 3D Standard Penetration Test. The person picks a depth, watches the hammer drive the split spoon sampler, counts blows and works through N-value corrections.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#cfe4f3;--fg:#14212e;--card:#fff;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#16273a;--fg:#e8eef4;--card:#182636;color-scheme:dark}}
+html,body{height:100%;margin:0}body{background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif;display:flex;flex-direction:column}
+#v{height:52%;touch-action:none}canvas{display:block}#p{flex:1;min-height:0;overflow:auto;background:var(--card);padding:10px 14px}
+button,select,input{font:inherit}button{padding:8px 13px;border:0;border-radius:8px;background:#e8720c;color:#fff;margin:3px 4px 3px 0}button:disabled{opacity:.5}
+td{padding:2px 10px 2px 0}summary{font-weight:600;margin:8px 0}
+</style></head><body>
+<div id="v"></div>
+<div id="p">
+<label>Test depth <select id="dp"><option>1.5</option><option>3</option><option selected>4.5</option><option>6</option><option>7.5</option><option>9</option></select> m</label>
+<button id="go">Start SPT</button><button id="zi" aria-label="Zoom in">Zoom +</button><button id="zo" aria-label="Zoom out">Zoom −</button>
+<div id="st" aria-live="polite"><b>Borehole is ready.</b> Water table at 2 m. Fictional, simulated data.</div>
+<div id="res"></div>
+<details><summary>Theory and procedure</summary>
+<p>The SPT measures how hard it is to drive a split spoon sampler (about 50.8 mm outer diameter) into the soil at the base of a borehole, using a 63.5 kg hammer falling 750 mm.</p>
+<ol><li>Clean the borehole to the test depth.</li><li>Lower the sampler on rods.</li><li>Count blows for three 150 mm drives.</li><li>The first drive is seating. N is the sum of the second and third.</li><li>Open the sampler, log the soil, seal the sample.</li></ol>
+<p><b>Common mistakes:</b> a dirty hole base, wrong drop height, and water level in the hole below groundwater (loosens sand).</p>
+<p><b>Limits:</b> poor in gravel; very soft clay needs other tests. Indian procedure: IS 2131. Check the current edition before real work.</p></details>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const T=window.THREE,$=i=>document.getElementById(i),view=$('v');
+if(!T)view.textContent='3D did not load. Check your internet and reopen.';else{
+const sc=new T.Scene(),cam=new T.PerspectiveCamera(42,1,.1,300),r=new T.WebGLRenderer({antialias:true,alpha:true});
+r.setPixelRatio(Math.min(devicePixelRatio,2));view.appendChild(r.domElement);
+sc.add(new T.HemisphereLight(0xffffff,0x554433,.85));const sun=new T.DirectionalLight(0xffffff,.65);sun.position.set(8,14,9);sc.add(sun);
+r.shadowMap.enabled=true;sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);Object.assign(sun.shadow.camera,{left:-10,right:10,top:10,bottom:-10});
+function grain(c,n){const k=document.createElement('canvas');k.width=k.height=256;const g=k.getContext('2d'),h='#'+c.toString(16).padStart(6,'0');g.fillStyle=h;g.fillRect(0,0,256,256);
+ for(let i=0;i<2600;i++){g.fillStyle=Math.random()<.5?'rgba(0,0,0,.22)':'rgba(255,245,220,.2)';g.beginPath();g.arc(Math.random()*256,Math.random()*256,Math.random()*n+.4,0,7);g.fill()}
+ const t=new T.CanvasTexture(k);t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(4,1.5);return t}
+function mesh(g,c,x,y,z,p=sc,o=1){const m=new T.Mesh(g,new T.MeshLambertMaterial({color:c,transparent:o<1,opacity:o}));m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;p.add(m);return m}
+const box=(w,h,d,c,x,y,z,p,o)=>mesh(new T.BoxGeometry(w,h,d),c,x,y,z,p,o),cyl=(a,h,c,x,y,z,p,o)=>mesh(new T.CylinderGeometry(a,a,h,14),c,x,y,z,p,o);
+function bar(a,b,rad,c){const A=new T.Vector3(...a),B=new T.Vector3(...b),d=B.clone().sub(A),m=cyl(rad,d.length(),c,0,0,0);m.position.copy(A).add(B).multiplyScalar(.5);m.quaternion.setFromUnitVectors(new T.Vector3(0,1,0),d.normalize());return m}
+// ground cutaway: 1 unit = 1 m below ground
+[[0,1,0x8a6a48],[1,4,0x7d8466],[4,7.5,0xd2ad62],[7.5,11,0xb8925a]].forEach(([a,b,c],i)=>{const m=box(12,b-a,5,c,0,-(a+b)/2,-2.5);m.material.map=grain(c,[2,1.5,2.5,4][i]);m.material.color.set(0xffffff)});
+for(let i=0;i<90;i++){const x=Math.random()*11.6-5.8,z=-Math.random()*4.6-.2;if(i%3)box(.03,.18,.03,0x5f8f3e,x,.15,z);else mesh(new T.DodecahedronGeometry(.04+Math.random()*.07),0x8d8478,x,.1,z)}
+box(12,.06,5,0x8d7a55,0,.03,-2.5);box(12,.05,.05,0x1e90ff,0,-2,.02);
+const hole=cyl(.22,1,0x2b2118,0,0,.02);
+[[-2,0,0],[2,0,0],[0,0,-2.6]].forEach(f=>bar(f,[0,6,0],.08,0xd23b2a));cyl(.2,.2,0x333333,0,6,0);
+const rod=cyl(.06,1,0x9aa4ad,0,0,.3),spoon=cyl(.14,.6,0x454d55,0,0,.3),anvil=cyl(.2,.12,0x222222,0,0,.3),ham=cyl(.3,.55,0x2f3e4e,0,0,.3),rope=cyl(.015,1,0xf3e6c0,0,0,.3);
+box(1.6,.9,1,0xf0b429,3.6,.55,-1);cyl(.25,1.1,0x333333,3.6,1.15,-1).rotation.x=Math.PI/2;bar([3.6,1.3,-1],[0,6,0],.015,0xf3e6c0);
+cyl(.28,.7,0x6b747c,0,.35,.02,sc,.45);mesh(new T.TorusGeometry(.25,.05,8,20),0x222222,0,5.85,.3);
+const marks=[0,1,2,3].map(()=>cyl(.075,.025,0xffffff,0,0,.3));
+const dust=[...Array(14)].map((_,i)=>{const m=mesh(new T.SphereGeometry(.05,6,5),0xc9b48f,0,0,.3,sc,.7);m.visible=false;m.userData.a=i*.45;return m});
+const open=new T.Group();open.position.set(-4,.8,-.6);open.scale.set(1,1,.8);sc.add(open);open.visible=false;
+const core=cyl(.1,1,0xd2ad62,0,.04,0,open);core.rotation.z=Math.PI/2;
+const halves=[-1,1].map(k=>{const h=box(1.15,.07,.12,0x6d757d,0,0,k*.1,open);return{h,k}});
+let au,hit=9;function clank(){if(!au)return;const t=au.currentTime;[180,1240].forEach((f,i)=>{const o=au.createOscillator(),g=au.createGain();o.type=i?'triangle':'square';o.frequency.setValueAtTime(f,t);g.gain.setValueAtTime(i?.08:.12,t);g.gain.exponentialRampToValueAtTime(.001,t+.18);o.connect(g).connect(au.destination);o.start(t);o.stop(t+.2)})}
+function man(x,z,vest){const g=new T.Group();g.position.set(x,0,z);sc.add(g);[-.13,.13].forEach(d=>cyl(.1,.75,0x26384d,d,.38,0,g));box(.5,.65,.28,vest,0,1.08,0,g);mesh(new T.SphereGeometry(.18,14,12),0xc68e6a,0,1.6,0,g);mesh(new T.SphereGeometry(.21,14,8,0,6.3,0,1.5),0xffd21f,0,1.65,0,g);const arm=box(.13,.6,.13,vest,0,1.15,.2,g);arm.rotation.x=-.9;return{g,arm}}
+const driller=man(1.5,-.6,0xff7a1a),eng=man(-2.3,-.6,0x8fd14f);box(.5,.35,.05,0xffffff,0,1.2,.5,eng.g);
+box(1.4,.7,.8,0x8b5a2b,-4,.35,-.8);const jar=cyl(.2,.45,0xd2ad62,-4,.95,-1.1,sc,.85);jar.visible=false;
+
+let run=null,fast=1;
+function pose(depth,pen,lift,up=0){const tip=-depth-pen+up,top=Math.min(5.3,1.6-pen+up);ham.visible=rope.visible=!up;marks.forEach((m,i)=>{m.position.y=.72+i*.15-pen;m.visible=!up});
+ spoon.position.y=tip+.3;rod.scale.y=top-(tip+.6);rod.position.y=(top+tip+.6)/2;anvil.position.y=top;
+ ham.position.y=top+.34+lift;rope.scale.y=Math.max(.1,6-ham.position.y-.27);rope.position.y=6-rope.scale.y/2;
+ hole.scale.y=depth;hole.position.y=-depth/2;driller.arm.rotation.x=-.9-lift*1.5}
+pose(4.5,0,0);$('dp').onchange=()=>{run=null;jar.visible=false;$('res').innerHTML='';$('go').disabled=false;pose(+$('dp').value,0,0)};
+$('go').onclick=()=>{const z=+$('dp').value,base=Math.round(3+z*1.9);
+ const blows=[.7,1,1.15].map(k=>Math.max(1,Math.round(base*k/2+Math.random()*1.5)));
+ try{au=au||new (window.AudioContext||window.webkitAudioContext)();au.resume()}catch(err){}
+ open.visible=false;run={z,blows,total:blows[0]+blows[1]+blows[2],t:0,low:0,up:0,last:0};jar.visible=false;$('res').innerHTML='';$('go').disabled=true};
+
+function finish(){const{z,blows}=run,N=blows[1]+blows[2],sv=z<2?18*z:36+20*(z-2),eff=sv-Math.max(0,z-2)*9.81;
+ jar.visible=true;open.visible=true;core.material.color.set(z<4?0x7d8466:z<7.5?0xd2ad62:0xb8925a);open.userData.t=0;$('go').disabled=false;
+ $('res').innerHTML='<table><tr><td>0–150 mm (seating)</td><td>'+blows[0]+'</td></tr><tr><td>150–300 mm</td><td>'+blows[1]+'</td></tr><tr><td>300–450 mm</td><td>'+blows[2]+'</td></tr><tr><td><b>Field N</b></td><td><b>'+N+'</b></td></tr></table><p>Sample jar is on the table. Now correct the value:</p><label>Hammer energy ratio <input id="er" type="number" min="30" max="90" value="60" style="width:4em"> %</label><div id="cr"></div>';
+ const calc=()=>{const er=+$('er').value||60,n60=N*er/60,cn=Math.min(1.7,Math.sqrt(100/eff)),n1=n60*cn;
+  $('cr').innerHTML='<p>N<sub>60</sub> = N × ER/60 = <b>'+n60.toFixed(1)+'</b> (borehole, rod and sampler factors taken as 1)<br>σ′ = '+eff.toFixed(1)+' kPa<br>C<sub>N</sub> = √(100/σ′), max 1.7 = '+cn.toFixed(2)+' (Liao and Whitman)<br>(N<sub>1</sub>)<sub>60</sub> = <b>'+n1.toFixed(1)+'</b></p><p>Fine sand or silt below water with N above 15 may also need a dilatancy correction: 15 + 0.5 (N − 15).</p>'};
+ $('er').oninput=calc;calc()}
+
+let a=.45,e=.18,d=17,ly=0;const pts=new Map(),el=r.domElement,zoom=k=>d=Math.max(5,Math.min(40,d*k));
+$('zi').onclick=()=>zoom(.8);$('zo').onclick=()=>zoom(1.25);
+el.onpointerdown=v=>{el.setPointerCapture(v.pointerId);pts.set(v.pointerId,v)};el.onpointerup=el.onpointercancel=v=>pts.delete(v.pointerId);
+el.onpointermove=v=>{const o=pts.get(v.pointerId);if(!o)return;if(pts.size===1){a-=(v.clientX-o.clientX)*.007;e=Math.max(-.1,Math.min(1.2,e+(v.clientY-o.clientY)*.005))}else{const q=[...pts.values()].find(p=>p.pointerId!==v.pointerId),gap=p=>Math.hypot(p.clientX-q.clientX,p.clientY-q.clientY);zoom(gap(o)/(gap(v)||1))}pts.set(v.pointerId,v)};
+const size=()=>{r.setSize(view.clientWidth,view.clientHeight);cam.aspect=view.clientWidth/view.clientHeight;cam.updateProjectionMatrix()};addEventListener('resize',size);size();
+let last=0;(function loop(now=0){const dt=Math.min(.05,(now-last)/1000);last=now;
+ if(run&&!run.done){
+  if(run.low<1){run.low=Math.min(1,run.low+dt/2);pose(run.z,0,0,(run.z+1)*(1-run.low));$('st').innerHTML='<b>Lowering the sampler</b> on rods'}
+  else if(run.t<run.total){run.t=Math.min(run.total,run.t+dt*1.8);const k=Math.floor(run.t),f=run.t-k;
+   let left=k,n=0,pen=0;while(n<2&&left>=run.blows[n]){left-=run.blows[n];pen+=.15;n++}pen+=.15*Math.min(1,left/run.blows[n]);
+   if(k>run.last){run.last=k;hit=0;clank()}
+   pose(run.z,pen,f<.75?f/.75*.75:(1-f*f)/(1-.5625)*.75);
+   $('st').innerHTML='<b>Driving '+(n*150)+'–'+((n+1)*150)+' mm</b> · blow '+Math.min(left+1,run.blows[n])+' in this drive'}
+  else{run.up=Math.min(1,run.up+dt/2.5);pose(run.z,.45,0,(run.z+1.4)*run.up);$('st').innerHTML='<b>Pulling out the sampler</b>';
+   if(run.up>=1){run.done=true;$('st').innerHTML='<b>Sampler opened on the table.</b> Test at '+run.z+' m complete.';finish()}}}
+ if(open.visible){open.userData.t=Math.min(1,open.userData.t+dt);halves.forEach(({h,k})=>{h.position.z=k*(.08+open.userData.t*.22);h.position.y=-.02*open.userData.t})}
+ hit+=dt;dust.forEach(m=>{m.visible=hit<.35;const q=hit*2.4;m.position.set(Math.cos(m.userData.a)*q,.75+hit*.6,.3+Math.sin(m.userData.a)*q*.5)});
+ eng.arm.rotation.x=-.9+Math.sin(now/600)*.12;
+ ly+=((run?-run.z*.45:-1)-ly)*.04;
+ cam.position.set(d*Math.cos(e)*Math.sin(a),ly+1+d*Math.sin(e),d*Math.cos(e)*Math.cos(a));cam.lookAt(0,ly+1,0);r.render(sc,cam);requestAnimationFrame(loop)})();
+}
+</script></body></html>
